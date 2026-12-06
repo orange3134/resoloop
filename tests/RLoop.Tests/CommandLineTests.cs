@@ -6,6 +6,18 @@ namespace RLoop.Tests;
 public sealed class CommandLineTests
 {
     [Fact]
+    public void DestructiveConfirmationRequiresAffirmativeValues()
+    {
+        Assert.True(ParsedArguments.Parse(["--yes"]).Confirmed);
+        Assert.True(ParsedArguments.Parse(["--yes=true"]).Confirmed);
+        Assert.False(ParsedArguments.Parse([]).Confirmed);
+        Assert.False(ParsedArguments.Parse(["--yes="]).Confirmed);
+        Assert.False(ParsedArguments.Parse(["--yes=typo"]).Confirmed);
+        Assert.False(ParsedArguments.Parse(["--yes", "--yes=false"]).Confirmed);
+        Assert.False(ParsedArguments.Parse(["--yes=false", "--yes"]).Confirmed);
+    }
+
+    [Fact]
     public void HierarchySummaryAndScopeDoNotConsumeEachOther()
     {
         var parsed = ParsedArguments.Parse(["hierarchy", "--summary", "--include-components", "--under", "$slot:root", "--state", "world.json", "--depth", "1", "--json"]);
