@@ -20,6 +20,8 @@ public sealed class ParsedArguments
     }
 
     public IReadOnlyList<string> Positionals { get; }
+    public bool Confirmed => _options.TryGetValue("yes", out var values)
+        && values.All(value => value.Equals("true", StringComparison.OrdinalIgnoreCase));
     public bool Has(string name) => _options.ContainsKey(name);
     public string? Option(string name) => _options.TryGetValue(name, out var values) ? values[^1] : null;
     public IReadOnlyList<string> Options(string name) => _options.TryGetValue(name, out var values) ? values : [];

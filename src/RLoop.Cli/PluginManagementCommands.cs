@@ -50,7 +50,7 @@ public static class PluginManagementCommands
             {
                 RequireCount(args, 3, "plugin remove NAME --yes");
                 var name = args.Positional(2, "plugin name");
-                new PluginInstaller(registry).Remove(name, args.Has("yes"));
+                new PluginInstaller(registry).Remove(name, args.Confirmed);
                 output.Success(new { name, removed = true }, writer => writer.WriteLine($"removed {name}"));
                 break;
             }

@@ -90,7 +90,7 @@ Blenderを立ち上げておく必要はありません。
 
 `resoloop plugin install SOURCE` で導入し、`resoloop plugin list` で導入済みのプラグインを確認し、プラグインのコマンドは `resoloop [--project DIR] COMMAND` で実行します。
 
-プラグインに対応した ResoLoop では、`resoloop help` に `plugin install` の行があります。行が無い場合は、ソースからビルドしてください。
+`resoloop doctor --project DIR` で、指定したプロジェクトの接続設定とプラグインのツールを確認できます。`resoloop help` に `plugin install` がない場合は、ソースからビルドしてください。
 
 詳しくは[プラグインのガイド](https://github.com/orange3134/resoloop/blob/main/docs/PLUGINS.ja.md)と[最小の例](https://github.com/orange3134/resoloop/tree/main/examples/plugins/hello)を参照してください。
 

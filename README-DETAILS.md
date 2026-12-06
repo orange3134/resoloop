@@ -428,7 +428,7 @@ resoloop skills sync --update
 | プラグインのコマンド | `resoloop [--project DIR] COMMAND [ARGUMENTS...]`（コマンド名より後ろの引数はプラグインへそのまま渡す） |
 | スキルの配布 | `init`、`skills sync` が `.agents/skills/<skill>/` へコピー（結果はテキスト出力に出ないため、`--json` の `plugins` を見る） |
 | UIXレシピ | `uix recipe list/describe/export`、宣言の `$recipe` が `PLUGIN:RECIPE` を受け付ける |
-| toolsの検査 | `doctor` が `plugin:<plugin-name>:<tool-name>` の項目で報告 |
+| toolsの検査 | `doctor --project DIR` が指定先の接続設定を使い、プラグインの検査結果を `plugin:<plugin-name>:<tool-name>` の項目で報告 |
 
 詳しくは[プラグインのガイド](https://github.com/orange3134/resoloop/blob/main/docs/PLUGINS.ja.md)と[最小の例](https://github.com/orange3134/resoloop/tree/main/examples/plugins/hello)を参照してください。
 

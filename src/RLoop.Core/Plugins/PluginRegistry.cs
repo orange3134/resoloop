@@ -81,6 +81,14 @@ public sealed class PluginRegistry
         return projectLock is null ? Array.Empty<PluginStatus>() : ListUnderLock();
     }
 
+    /// <summary>Keep every inspected installation stable until the consumer finishes, including asynchronous tool probes.</summary>
+    public async Task<TResult> WithStatusesAsync<TResult>(Func<IReadOnlyList<PluginStatus>, Task<TResult>> inspect)
+    {
+        using var projectLock = AcquireIfPresent();
+        var statuses = projectLock is null ? Array.Empty<PluginStatus>() : ListUnderLock();
+        return await inspect(statuses).ConfigureAwait(false);
+    }
+
     /// <summary>A verified snapshot only. Use OpenVerified when paths will be used afterwards.</summary>
     public IReadOnlyList<InstalledPlugin> LoadAll()
     {

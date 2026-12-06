@@ -11,12 +11,12 @@ public static class PluginDoctorChecks
     public static async Task<IReadOnlyList<DoctorCheck>> RunAsync(string? explicitProject, string startDirectory, string resoloopVersion,
         IReadOnlyDictionary<string, string?> environment, CancellationToken cancellationToken)
     {
-        string root;
-        IReadOnlyList<PluginStatus> statuses;
         try
         {
-            root = PluginRegistry.FindProjectRoot(explicitProject, startDirectory);
-            statuses = new PluginRegistry(root, resoloopVersion, BuiltinCommandCatalog.Reservations).List();
+            var root = PluginRegistry.FindProjectRoot(explicitProject, startDirectory);
+            var registry = new PluginRegistry(root, resoloopVersion, BuiltinCommandCatalog.Reservations);
+            return await registry.WithStatusesAsync(statuses => ProbeToolsAsync(statuses, root, environment, cancellationToken))
+                .ConfigureAwait(false);
         }
         catch (RLoopException ex) when (ex.Code == "PLUGIN_PROJECT_NOT_FOUND" && explicitProject is null)
         {
@@ -24,8 +24,16 @@ public static class PluginDoctorChecks
         }
         catch (RLoopException ex)
         {
-            return [new DoctorCheck("plugins", "fail", true, $"{ex.Code}: {ex.Message}", ex.Suggestions.FirstOrDefault())];
+            return [ProjectFailure(ex)];
         }
+    }
+
+    internal static DoctorCheck ProjectFailure(RLoopException error) =>
+        new("plugins", "fail", true, $"{error.Code}: {error.Message}", error.Suggestions.FirstOrDefault());
+
+    private static async Task<IReadOnlyList<DoctorCheck>> ProbeToolsAsync(IReadOnlyList<PluginStatus> statuses,
+        string root, IReadOnlyDictionary<string, string?> environment, CancellationToken cancellationToken)
+    {
         var checks = new List<DoctorCheck>();
         foreach (var status in statuses)
         {

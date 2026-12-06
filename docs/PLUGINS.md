@@ -333,7 +333,7 @@ hello  PROBLEM PLUGIN_MODIFIED: Package content differs from the install record.
 
 - **There is no in-place update.** Installing a name that is already installed fails with `PLUGIN_ALREADY_INSTALLED`. To update, remove the plugin and install it again.
 - **`plugin remove` deletes `<project>/.resoloop/plugins/<name>/` as a whole, `data/` included.** Whatever the plugin keeps there (caches, a virtual environment, saved results) is gone. Copy what you need first.
-- Without `--yes`, the command fails with `CONFIRMATION_REQUIRED` (exit 6) and changes nothing.
+- Pass `--yes` to confirm removal. Omitting it or supplying `--yes=false` gives `CONFIRMATION_REQUIRED` (exit 6) and preserves the plugin and its data.
 - A plugin whose record or package is broken can still be removed. The exception is a plugin whose directory or `package` itself is a link: `plugin remove` refuses it with `PLUGIN_PATH_UNSAFE`, so replace the link with an ordinary directory first.
 - Links inside `data/` are deleted as links. What they point to is never touched.
 - **Skills that were already distributed stay** in `.agents/skills/<skill>/`. ResoLoop does not delete files it copied. `skills sync --json` lists them under `plugins.retained`.
@@ -452,6 +452,7 @@ The text of `SKILL_SYNC_REQUIRED` (`Bundled skills or their lock need synchroniz
 ```
 
 - `doctor` checks the plugins' tools only when you run it. Nothing else runs a tool probe, and doctor never installs or repairs anything.
+- `doctor --project DIR` uses that project's settings for the connection and tool checks. The CLI and environment overrides retain their usual precedence. Doctor holds the project plugin lock from package verification through the last plugin tool check.
 - For every tool in a plugin's manifest, it looks up `executable` in the absolute `PATH` entries and, when `versionArgs` is not empty, runs it with those arguments in the project directory (30 second limit, 64 KiB output limit). A plugin that fails verification shows up as one failing `plugin:<plugin-name>` item with the problem code.
 - **Doctor reports problems with the plugin area as an item. It does not fail.** When doctor cannot read the project's plugins at all, it adds one required item named `plugins` (no plugin name) with the error code and message, and still exits 0. Because the item is required, `ready` is false. The causes are the errors of reading the plugin area: `PLUGIN_PROJECT_BUSY` while another operation of the project (for example a running plugin command) holds the plugin lock, `PLUGIN_PROJECT_NOT_FOUND` for an explicit `--project DIR` that is not a project, and `PLUGIN_PATH_UNSAFE`. For example, while a plugin command of the same project is running:
 

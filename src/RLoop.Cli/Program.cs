@@ -137,7 +137,17 @@ public static partial class Program
                 ["blender-executable"] = parsed.Option("blender-executable"),
                 ["texture-transfer"] = parsed.Option("texture-transfer")
             };
-            var resolution = ConfigResolver.Resolve(Environment.CurrentDirectory, cliConfig);
+            var isDoctor = parsed.Positionals[0].Equals("doctor", StringComparison.OrdinalIgnoreCase);
+            string? doctorProject = null;
+            if (isDoctor && parsed.Option("project") is { } requestedProject)
+            {
+                try { doctorProject = PluginRegistry.FindProjectRoot(requestedProject, Environment.CurrentDirectory); }
+                catch (RLoopException ex)
+                {
+                    return WriteDoctorReport(output, null, [PluginDoctorChecks.ProjectFailure(ex)]);
+                }
+            }
+            var resolution = ConfigResolver.Resolve(doctorProject ?? Environment.CurrentDirectory, cliConfig);
             commandCancellation = CancellationTokenSource.CreateLinkedTokenSource(userCancellation.Token);
             commandCancellation.CancelAfter(TimeSpan.FromSeconds(resolution.Config.CommandTimeoutSeconds));
             var commandToken = commandCancellation.Token;
@@ -163,9 +173,10 @@ public static partial class Program
             if (parsed.Positionals[0].Equals("blender", StringComparison.OrdinalIgnoreCase))
                 return await RunBlender(parsed, output, resolution.Config, commandToken);
 
-            var flux = new FluxProcessTool(resolution.Config.FluxExecutable ?? "flux-sdk", new FluxSdkDeployer());
-            if (parsed.Positionals[0].Equals("doctor", StringComparison.OrdinalIgnoreCase))
-                return await RunDoctor(parsed, output, resolution.Config, flux, commandToken);
+            var config = doctorProject is null ? resolution.Config : DoctorProjectPaths(resolution, doctorProject);
+            var flux = new FluxProcessTool(config.FluxExecutable ?? "flux-sdk", new FluxSdkDeployer());
+            if (isDoctor)
+                return await RunDoctor(parsed, output, config, flux, doctorProject, commandToken);
             if (parsed.Positionals[0].Equals("flux", StringComparison.OrdinalIgnoreCase))
                 return await RunFlux(parsed, output, resolution.Config, flux, commandToken);
             if (parsed.Positionals[0].Equals("logs", StringComparison.OrdinalIgnoreCase))
@@ -400,8 +411,25 @@ public static partial class Program
         SessionDiscovery.ResolveUrlAsync(config, new ResoniteSessionDiscovery(),
             args.IntOption("discovery-seconds", SessionDiscovery.DefaultSeconds, 1, 60), args.Option("session"), token);
 
+    private static RLoopConfig DoctorProjectPaths(ConfigResolution resolution, string projectRoot)
+    {
+        var projectFile = Path.Combine(projectRoot, ConfigResolver.ProjectFileName);
+        string? FromProject(string key, string? value) =>
+            value is not null && resolution.Sources.GetValueOrDefault(key) == projectFile
+                ? Path.GetFullPath(value, projectRoot) : value;
+
+        var config = resolution.Config;
+        return config with
+        {
+            ResoniteLogPath = FromProject("resoniteLogPath", config.ResoniteLogPath),
+            ResoniteManagedDataPath = FromProject("resoniteManagedDataPath", config.ResoniteManagedDataPath),
+            FluxExecutable = config.FluxExecutable is { } executable && Path.GetFileName(executable) != executable
+                ? FromProject("fluxExecutable", executable) : config.FluxExecutable
+        };
+    }
+
     private static async Task<int> RunDoctor(ParsedArguments args, OutputWriter output, RLoopConfig config, IFluxTool flux,
-        CancellationToken cancellationToken)
+        string? projectRoot, CancellationToken cancellationToken)
     {
         var checks = new List<DoctorCheck>();
         Uri? uri = null;
@@ -457,13 +485,18 @@ public static partial class Program
         checks.Add(PathCheck("resonite-log", config.ResoniteLogPath,
             "Set RESONITE_LOG_PATH when resoloop logs is needed."));
 
-        checks.AddRange(await PluginDoctorChecks.RunAsync(args.Option("project"), Environment.CurrentDirectory, ProductVersion(),
+        checks.AddRange(await PluginDoctorChecks.RunAsync(projectRoot, Environment.CurrentDirectory, ProductVersion(),
             PluginDispatchContext.Current(ProductVersion()).Environment, cancellationToken));
 
+        return WriteDoctorReport(output, ConfigResolver.FindProjectConfigPath(projectRoot ?? Environment.CurrentDirectory), checks);
+    }
+
+    private static int WriteDoctorReport(OutputWriter output, string? projectConfig, IReadOnlyList<DoctorCheck> checks)
+    {
         var report = new DoctorReport(
             checks.Where(check => check.Required).All(check => check.Status == "pass"),
             Environment.CurrentDirectory,
-            ConfigResolver.FindProjectConfigPath(Environment.CurrentDirectory),
+            projectConfig,
             checks);
         output.Success(report, writer =>
         {
@@ -659,7 +692,7 @@ public static partial class Program
             }
             case "test":
             {
-                if (args.Has("probe") && !args.Has("yes")) RequireYes(args, "test --probe");
+                if (args.Has("probe")) RequireYes(args, "test --probe");
                 var report = await world.TestAsync(ApplyDocument.Load(args.Positional(1, "Apply file")),
                     ApplyOptionsFrom(args, output), args.Has("probe"), cancellationToken);
                 if (!report.Passed)
@@ -1119,7 +1152,7 @@ public static partial class Program
     private static ApplyOptions ApplyOptionsFrom(ParsedArguments args, OutputWriter output) => new(
         args.Option("state"), args.Has("adopt"), args.Has("profile"),
         args.Has("quiet") || args.Has("brief") && !args.Has("ndjson-progress") ? null : progress => output.Progress(progress, args.Has("ndjson-progress")),
-        args.Has("prune"), args.Has("yes"));
+        args.Has("prune"), args.Confirmed);
 
     private static string ProductVersion()
     {
@@ -1135,7 +1168,7 @@ public static partial class Program
     private static QuaternionValue? ParseQuaternion(ParsedArguments args, string name) => args.Option(name) is { } text ? QuaternionValue.Parse(text, $"--{name}") : null;
     private static void RequireYes(ParsedArguments args, string operation)
     {
-        if (!args.Has("yes")) throw new RLoopException("CONFIRMATION_REQUIRED", $"{operation} is destructive and requires --yes.", ExitCodes.ValidationFailed);
+        if (!args.Confirmed) throw new RLoopException("CONFIRMATION_REQUIRED", $"{operation} is destructive and requires --yes.", ExitCodes.ValidationFailed);
     }
     internal static RLoopException UnknownCommand(string command) => new("UNKNOWN_COMMAND", $"Unknown command '{command}'.", ExitCodes.InvalidArguments,
         suggestions: ["Run resoloop help to list commands."]);

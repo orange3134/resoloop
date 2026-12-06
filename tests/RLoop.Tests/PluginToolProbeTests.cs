@@ -1,3 +1,4 @@
+using System.Text.Json;
 using RLoop.Cli;
 using RLoop.Core.Plugins;
 
@@ -25,6 +26,27 @@ public sealed class PluginToolProbeTests : IDisposable
         Assert.Equal(("fail", true), (byName["plugin:tools-plugin:absent"].Status, byName["plugin:tools-plugin:absent"].Required));
         Assert.Equal(("fail", true), (byName["plugin:tools-plugin:broken"].Status, byName["plugin:tools-plugin:broken"].Required));
         Assert.Equal(("warning", false), (byName["plugin:tools-plugin:optional"].Status, byName["plugin:tools-plugin:optional"].Required));
+    }
+
+    [Fact]
+    public async Task DoctorHoldsTheProjectLockWhileTheProbeRunsAndReleasesItAfterwards()
+    {
+        var project = CreateProject();
+        var cli = Path.Combine(AppContext.BaseDirectory, "resoloop.dll");
+        // A separate process tries to acquire the same lock while doctor waits for its tool result.
+        var tools = new[] { new { name = "nested-list", executable = "dotnet",
+            versionArgs = new[] { cli, "plugin", "list", "--project", project } } };
+        InstallPlugin(project, "probe-plugin", JsonSerializer.Serialize(tools));
+        var registry = new PluginRegistry(project, "0.2.0", BuiltinCommandCatalog.Reservations);
+        Directory.CreateDirectory(Path.Combine(registry.PluginsDirectory, "broken-plugin"));
+
+        var checks = await PluginDoctorChecks.RunAsync(project, _root, "0.2.0", CopyEnvironment(), CancellationToken.None);
+
+        var nested = Assert.Single(checks, check => check.Name == "plugin:probe-plugin:nested-list");
+        Assert.Equal("fail", nested.Status);
+        Assert.EndsWith($"exited with code {RLoop.Core.ExitCodes.OperationFailed}.", nested.Message);
+        Assert.Contains(checks, check => check.Name == "plugin:broken-plugin" && check.Status == "fail");
+        Assert.Contains(registry.List(), status => status.Name == "probe-plugin" && status.Ok);
     }
 
     private string CreateProject()

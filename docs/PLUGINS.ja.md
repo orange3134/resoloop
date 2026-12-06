@@ -333,7 +333,7 @@ hello  PROBLEM PLUGIN_MODIFIED: Package content differs from the install record.
 
 - **その場での更新はありません。** すでに導入済みの名前を導入すると、`PLUGIN_ALREADY_INSTALLED` で失敗します。更新するには、プラグインを削除してから導入し直してください。
 - **`plugin remove` は `<project>/.resoloop/plugins/<name>/` を、`data/` を含めて丸ごと削除します。** プラグインがそこに置いたもの（キャッシュ、仮想環境、保存した結果）はすべてなくなります。必要なものは先にコピーしてください。
-- `--yes` がないと、コマンドは `CONFIRMATION_REQUIRED`（終了コード 6）で失敗し、何も変更しません。
+- 削除する場合は `--yes` を指定します。省略するか `--yes=false` を指定すると、`CONFIRMATION_REQUIRED`（終了コード 6）を返し、プラグインとデータを保持します。
 - 記録かパッケージが壊れているプラグインも、削除できます。ただし、プラグインのディレクトリか `package` 自体がリンクの場合は、`plugin remove` が `PLUGIN_PATH_UNSAFE` で拒否するため、先にリンクを通常のディレクトリに置き換えてください。
 - `data/` の中のリンクはリンクとして削除されます。リンク先には触れません。
 - **配布済みのスキルは `.agents/skills/<skill>/` に残ります。** ResoLoop は、自分がコピーしたファイルを削除しません。`skills sync --json` は、それらを `plugins.retained` に並べます。
@@ -452,6 +452,7 @@ resoloop skills sync "$PROJECT" --check --json 2>&1 >/dev/null | jq -c .error.co
 ```
 
 - `doctor` がプラグインの tools を検査するのは、実行したときだけです。ほかの操作が tools の検査を走らせることはなく、doctor が何かを導入したり修復したりすることもありません。
+- `doctor --project DIR` は、接続とツールの診断に指定先のプロジェクト設定を使います。CLI 引数と環境変数の優先順位は通常どおりです。パッケージの検証から最後のプラグインツールの検査が終わるまで、そのプロジェクトのロックを保持します。
 - プラグインの manifest にある各 tool について、`executable` を絶対パスの `PATH` の項目から探し、`versionArgs` が空でなければ、その引数でプロジェクトのディレクトリの中で実行します（制限時間 30 秒、出力の上限 64 KiB）。検証に失敗したプラグインは、問題のコードを付けた、失敗した `plugin:<plugin-name>` の項目1つとして表れます。
 - **doctor はプラグインの領域の問題を項目として報告します。失敗はしません。** doctor がプロジェクトのプラグインをまったく読めないときは、エラーコードとメッセージを付けた必須の項目 `plugins`（プラグイン名なし）を1つ追加し、終了コードは 0 のままです。必須の項目なので、`ready` は false になります。原因はプラグインの領域を読むときのエラーです。プロジェクトの別の操作（たとえば実行中のプラグインのコマンド）がプラグインのロックを保持している間の `PLUGIN_PROJECT_BUSY`、プロジェクトでないディレクトリを `--project DIR` で明示したときの `PLUGIN_PROJECT_NOT_FOUND`、そして `PLUGIN_PATH_UNSAFE` です。たとえば、同じプロジェクトのプラグインのコマンドの実行中は、次のようになります。
 

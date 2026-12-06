@@ -90,7 +90,7 @@ A plugin adds commands, skills, UIX recipes and tool checks to one ResoLoop proj
 
 Install one with `resoloop plugin install SOURCE`, list the installed plugins with `resoloop plugin list`, and run a plugin command with `resoloop [--project DIR] COMMAND`.
 
-`resoloop help` lists `plugin install` when your ResoLoop supports plugins. If the line is missing, build ResoLoop from source.
+Use `resoloop doctor --project DIR` to check a project's connection settings and plugin tools. If `resoloop help` has no `plugin install` entry, build ResoLoop from source.
 
 See the [plugin guide](https://github.com/orange3134/resoloop/blob/main/docs/PLUGINS.md) and the [minimal example](https://github.com/orange3134/resoloop/tree/main/examples/plugins/hello).
 

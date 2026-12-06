@@ -48,7 +48,10 @@ public sealed class PluginCliIntegrationTests(CommandProbeFixture probe) : IDisp
         Assert.Contains("\"ready\":false", doctor.Stdout);
 
         var unconfirmed = await Run(project, "plugin", "remove", "integ-plugin");
-        Assert.NotEqual(0, unconfirmed.ExitCode);
+        Assert.Equal("CONFIRMATION_REQUIRED", ErrorCode(unconfirmed.Stderr));
+        var declined = await Run(project, "plugin", "remove", "integ-plugin", "--yes=false");
+        Assert.Equal("CONFIRMATION_REQUIRED", ErrorCode(declined.Stderr));
+        Assert.Equal(received, ReadReceived(project));
         Assert.Contains("integ-plugin", (await Run(project, "plugin", "list")).Stdout);
         Assert.Equal(0, (await Run(project, "plugin", "remove", "integ-plugin", "--yes")).ExitCode);
         Assert.DoesNotContain("integ-plugin", (await Run(project, "plugin", "list")).Stdout);
@@ -68,6 +71,38 @@ public sealed class PluginCliIntegrationTests(CommandProbeFixture probe) : IDisp
         var right = await RunWithArguments(other, ["--project", chosen, "integ-record", "a"]);
         Assert.Equal(7, right.ExitCode);
         Assert.Equal(new[] { "record", "7", "a" }, ReadReceived(chosen));
+    }
+
+    [Fact]
+    public async Task DoctorUsesSelectedProjectForSettingsPathsAndPluginChecks()
+    {
+        var selected = CreateProject("selected");
+        var caller = CreateProject("caller");
+        var marker = Path.Combine(selected, ".resoloop.json");
+        File.WriteAllText(marker, """{"resoniteLogPath":"selected.log"}""");
+        var log = Path.Combine(selected, "selected.log");
+        File.WriteAllText(log, "");
+        File.WriteAllText(Path.Combine(caller, ".resoloop.json"), "invalid caller config");
+        Assert.Equal(0, (await Run(selected, "plugin", "install", PackageSource())).ExitCode);
+
+        var result = await RunWithArguments(caller,
+            ["doctor", "--project", Path.GetRelativePath(caller, selected), "--json", "--url", "ws://127.0.0.1:1",
+                "--flux-executable", "resoloop-absent-flux"], ("RESONITE_LOG_PATH", ""));
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        using var json = JsonDocument.Parse(result.Stdout);
+        var report = json.RootElement.GetProperty("data");
+        Assert.Equal(marker, report.GetProperty("projectConfig").GetString());
+        var checks = report.GetProperty("checks").EnumerateArray().ToDictionary(c => c.GetProperty("name").GetString()!);
+        Assert.Equal("pass", checks["resonite-log"].GetProperty("status").GetString());
+        Assert.Equal(log, checks["resonite-log"].GetProperty("message").GetString());
+        Assert.Contains("plugin:integ-plugin:missing", checks.Keys);
+
+        var missing = await Run(caller, "doctor", "--project", Path.Combine(selected, "missing"), "--json");
+        Assert.True(missing.ExitCode == 0, missing.Stderr);
+        using var missingJson = JsonDocument.Parse(missing.Stdout);
+        var missingReport = missingJson.RootElement.GetProperty("data");
+        Assert.False(missingReport.GetProperty("ready").GetBoolean());
+        Assert.Contains("PLUGIN_PROJECT_NOT_FOUND", missingReport.GetProperty("checks")[0].GetProperty("message").GetString());
     }
 
     // S: an unknown name must stop before any ResoniteLink connection attempt, also when an option comes first;
