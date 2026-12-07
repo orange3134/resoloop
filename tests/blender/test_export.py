@@ -102,7 +102,7 @@ class ExportTests(unittest.TestCase):
                 renderer = document["children"][0]["components"][1]
                 self.assertEqual(2, len(renderer["fields"]["Materials"]))
 
-    def test_normal_texture_and_color_are_saved_and_bound(self):
+    def link_normal_texture(self):
         image = bpy.data.images.new("Normal", width=8, height=8)
         image.colorspace_settings.name = "Non-Color"
         image.pixels[:] = [0.5, 0.5, 1, 1] * 64
@@ -113,6 +113,10 @@ class ExportTests(unittest.TestCase):
         normal = nodes.new("ShaderNodeNormalMap")
         self.mat.node_tree.links.new(texture.outputs["Color"], normal.inputs["Color"])
         self.mat.node_tree.links.new(normal.outputs["Normal"], nodes.get("Principled BSDF").inputs["Normal"])
+        return normal
+
+    def test_normal_texture_and_color_are_saved_and_bound(self):
+        self.link_normal_texture()
         path = self.export()
         document = json.loads((path / "model.apply.json").read_text())
         provider = next(c for c in all_components(document) if c["type"].endswith("StaticTexture2D"))
@@ -127,6 +131,77 @@ class ExportTests(unittest.TestCase):
             self.assertAlmostEqual(1.0, png.pixels[2], delta=0.01)
         finally:
             bpy.data.images.remove(png)
+
+    def test_imported_gltf_normal_map_uses_matching_single_uv(self):
+        mesh = self.obj.data
+        mesh.uv_layers.remove(mesh.uv_layers["LightUV"])
+        mesh.materials.pop(index=1)
+        self.link_normal_texture()
+        glb = Path(self.temp.name) / "normal.glb"
+        self.assertEqual({"FINISHED"}, bpy.ops.export_scene.gltf(filepath=str(glb), export_format="GLB"))
+        bpy.data.objects.remove(self.obj, do_unlink=True)
+        self.assertEqual({"FINISHED"}, bpy.ops.import_scene.gltf(filepath=str(glb)))
+
+        imported, = (obj for obj in bpy.context.scene.objects if obj.type == "MESH")
+        uv_names = [layer.name for layer in imported.data.uv_layers]
+        normal, = (node for node in imported.active_material.node_tree.nodes if node.type == "NORMAL_MAP")
+        self.assertTrue(normal.uv_map)
+        self.assertEqual([normal.uv_map], uv_names)
+        print(f"Imported GLB mesh UVs {uv_names!r}, Normal Map uv_map {normal.uv_map!r}", flush=True)
+
+        path = self.export()
+        document = json.loads((path / "model.apply.json").read_text())
+        components = {"$component:" + c["key"]: c for c in all_components(document)}
+        renderer = next(c for c in components.values() if c["type"] == "FrooxEngine.MeshRenderer")
+        material_ref, = renderer["fields"]["Materials"]
+        material = components[material_ref]
+        self.assertEqual("FrooxEngine.PBS_Metallic", material["type"])
+        provider = components[material["fields"]["NormalMap"]]
+        self.assertEqual("FrooxEngine.StaticTexture2D", provider["type"])
+        self.assertTrue(provider["fields"]["IsNormalMap"])
+        self.assertTrue(provider["fields"]["MipMaps"])
+
+    def test_explicit_normal_map_uv_requires_a_single_matching_layer(self):
+        layers = self.obj.data.uv_layers
+        normal = self.link_normal_texture()
+
+        def assert_rejected(case, uv_name):
+            normal.uv_map = uv_name
+            with self.subTest(case=case):
+                with self.assertRaises(ValueError):
+                    self.export(case)
+                self.assertFalse((Path(self.temp.name) / case / "model.apply.json").exists())
+
+        assert_rejected("multiple-uvs", "BaseUV")
+        layers.remove(layers["LightUV"])
+        assert_rejected("wrong-uv", "LightUV")
+        layers.remove(layers["BaseUV"])
+        assert_rejected("no-uv", "BaseUV")
+
+    def test_cached_normal_material_validates_each_mesh(self):
+        self.obj.name = "A_Matching"
+        mesh = self.obj.data
+        mesh.uv_layers.remove(mesh.uv_layers["LightUV"])
+        mesh.materials.pop(index=1)
+        self.link_normal_texture().uv_map = "BaseUV"
+        later = bpy.data.objects.new("Z_Later", mesh.copy())
+        bpy.context.collection.objects.link(later)
+
+        matching = self.export("both-matching")
+        document = json.loads((matching / "model.apply.json").read_text())
+        first_ref, second_ref = [c["fields"]["Materials"][0] for c in all_components(document)
+                                 if c["type"] == "FrooxEngine.MeshRenderer"]
+        self.assertEqual(first_ref, second_ref)
+        report = json.loads((matching / "report.json").read_text())
+        first_file = next(m["file"] for m in report["meshes"] if m["name"] == self.obj.name)
+
+        later.data.uv_layers["BaseUV"].name = "OtherUV"
+        with self.assertRaises(ValueError) as failure:
+            self.export("later-mismatch")
+        self.assertIn(later.name, str(failure.exception))
+        rejected = Path(self.temp.name) / "later-mismatch"
+        self.assertTrue((rejected / first_file).is_file())
+        self.assertFalse((rejected / "model.apply.json").exists())
 
     def test_unsupported_shader_fails_without_manifest(self):
         self.mat.node_tree.nodes.get("Principled BSDF").inputs["Coat Weight"].default_value = 0.5
