@@ -722,21 +722,25 @@ public static partial class Program
             {
                 var sub = args.Positional(1, "item subcommand").ToLowerInvariant();
                 if (sub != "audit") throw UnknownCommand($"item {sub}");
+                var externals = args.Options("allow-external");
+                var stableSelectors = externals.Where(value => value.StartsWith('$')).ToList();
+                var state = stableSelectors.Count > 0 ? args.RequireOption("state") : args.Option("state");
+                var rootSelector = args.Positional(2, "Item root Slot ID, path, or $slot:key");
+                var stableRoot = !string.IsNullOrWhiteSpace(state) &&
+                    StableSelectorSyntax.TryParse(rootSelector, out var rootSyntax) && rootSyntax!.Kind == "slot";
+                if (stableRoot) stableSelectors.Add(rootSelector);
+                var stableReferences = stableSelectors.Count > 0
+                    ? await world.ResolveStableReferencesAsync(state!, stableSelectors, cancellationToken) : null;
                 var allowed = new List<string>();
-                foreach (var value in args.Options("allow-external"))
+                foreach (var value in externals)
                 {
-                    if (value.StartsWith('$'))
-                    {
-                        var state = args.RequireOption("state");
-                        var session = await client.GetSessionInfoAsync(cancellationToken);
-                        allowed.Add((await world.ResolveStableReferenceAsync(state, value, session.UniqueSessionId, cancellationToken)).Id);
-                    }
+                    if (value.StartsWith('$')) allowed.Add(stableReferences![value].Id);
                     else if (value.StartsWith("Root", StringComparison.OrdinalIgnoreCase))
                         allowed.Add(await world.ResolveSlotIdAsync(value, cancellationToken));
                     else allowed.Add(value);
                 }
-                var auditRoot = await world.ResolveSlotSelectorAsync(args.Positional(2, "Item root Slot ID, path, or $slot:key"),
-                    args.Option("state"), cancellationToken);
+                var auditRoot = stableRoot ? stableReferences![rootSelector].Id :
+                    await world.ResolveSlotSelectorAsync(rootSelector, state, cancellationToken);
                 var report = await world.AuditItemAsync(auditRoot, allowed,
                     args.Has("strict"), args.Options("allow-external-role"), cancellationToken);
                 if (!report.Portable)
@@ -1000,27 +1004,30 @@ public static partial class Program
             var parentSelector = args.Option("parent") ?? manifest.Parent ?? "Root";
             var statePath = FluxManifestOrchestrator.ResolveWorldStatePath(manifestPath,
                 args.Option("state"), manifest.WorldState, Environment.CurrentDirectory);
-            string parentId;
-            if (parentSelector.StartsWith("$slot:", StringComparison.Ordinal))
+            var stableParent = parentSelector.StartsWith("$slot:", StringComparison.Ordinal);
+            var bindingModules = manifest.Modules.Where(module => module.Bindings is { Count: > 0 }).ToArray();
+            if (string.IsNullOrWhiteSpace(statePath))
             {
-                if (string.IsNullOrWhiteSpace(statePath))
+                if (stableParent)
                     throw new RLoopException("FLUX_WORLD_STATE_REQUIRED", "A Flux parent using $slot:key requires worldState in the manifest or --state.", ExitCodes.ValidationFailed);
-                parentId = (await world.ResolveStableReferenceAsync(statePath, parentSelector,
-                    currentSession.UniqueSessionId, ct)).Id;
+                if (bindingModules.FirstOrDefault() is { } firstModule)
+                    throw new RLoopException("FLUX_WORLD_STATE_REQUIRED",
+                        $"Module '{firstModule.Name}' declares bindings and requires worldState in the manifest or --state.", ExitCodes.ValidationFailed);
             }
-            else parentId = await world.ResolveSlotIdAsync(parentSelector, ct);
+            var stableSelectors = new List<string>();
+            if (stableParent) stableSelectors.Add(parentSelector);
+            stableSelectors.AddRange(bindingModules.SelectMany(module => module.Bindings!.Values.Select(binding => binding.Target)));
+            var stableReferences = stableSelectors.Count > 0
+                ? await world.ResolveStableReferencesAsync(statePath!, stableSelectors, ct) : null;
+            var parentId = stableParent ? stableReferences![parentSelector].Id : await world.ResolveSlotIdAsync(parentSelector, ct);
 
             var resolvedBindings = new Dictionary<string, FluxResolvedModuleBindings>(StringComparer.Ordinal);
-            foreach (var module in manifest.Modules.Where(module => module.Bindings is { Count: > 0 }))
+            foreach (var module in bindingModules)
             {
-                if (string.IsNullOrWhiteSpace(statePath))
-                    throw new RLoopException("FLUX_WORLD_STATE_REQUIRED",
-                        $"Module '{module.Name}' declares bindings and requires worldState in the manifest or --state.", ExitCodes.ValidationFailed);
                 var bindings = new List<FluxResolvedBinding>();
                 foreach (var binding in module.Bindings!)
                 {
-                    var target = await world.ResolveStableReferenceAsync(statePath, binding.Value.Target,
-                        currentSession.UniqueSessionId, ct);
+                    var target = stableReferences![binding.Value.Target];
                     bindings.Add(new FluxResolvedBinding(binding.Key, binding.Value.Mode, binding.Value.Target,
                         target.Id, target.Kind, target.Type));
                 }

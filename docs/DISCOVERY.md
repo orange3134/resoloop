@@ -28,7 +28,9 @@ resoloop status --url auto --session 'S-...' --discovery-seconds 20 --json
 
 このPCのLANアドレスから来た通知も接続URLは`localhost`にする。実機ではLANアドレスへのWebSocket接続がHTTP 400になり、UnitySDKと同じlocalhost指定で接続できた。別PCからの通知は送信元アドレスと通知内の`linkPort`を組み合わせる（UDP送信元portを流用しない）。LAN越しの利用は通知到達と接続許可が必要で、リモート接続の実機検証は未実施。
 
-探索の`sessionId`は通知に含まれるworldセッションIDで、`status`の`connectionId`とは異なる。sessionを再起動したら再探索する。以前の接続で観測したSlot/Componentのraw IDをそのまま再利用しない。
+探索の`sessionId`は通知に含まれるワールドセッションID。`status`の`connectionId`はWebSocket接続ごとの診断情報。ワールドを再読込したら再探索し、以前のSlotやComponentのraw IDは手動で流用しない。
+
+生成コンテンツのapplyは、接続先URLに一意に対応するワールドセッションIDを取得できた場合、checkpointの`worldSessionId`に保存する。前回と現在の両方のIDが一致すれば、CLIを起動し直しても、現在のSlotやComponentに対して保存IDを照合する。旧checkpointでIDが欠落する場合、UDPを利用できない場合、接続先に対応する通知が一意に見つからない場合は、保存pathや管理Componentの証拠を使って照合する。[宣言適用とcheckpoint](DECLARATIVE.md)を参照。
 
 実装根拠:
 

@@ -173,7 +173,7 @@ Exit codeは、2=引数、3=設定、4=接続、5=not found、6=validation、7=�
 | Flux | flux status/check/build/watch/deploy/deploy-manifest |
 | Diagnostics | doctor, logs |
 
-全オプションは `resoloop help`、事故に関係する詳細は `resoloop help apply` / `resoloop help diff` で確認できます。hierarchyのdefault depthは2、findは8です。大規模worldでは `find --under` / `--direct-children` と `inspect --component` / `--member` を優先し、depth -1は避けてください。削除は --yes 必須で、Root削除は常に拒否されます。statusの `connectionId` はResoniteLink接続ごとのIDで、安定したworld identityではありません。保存済みIDは接続変更後にpath/keyから再解決されます。
+全オプションは `resoloop help`、事故に関係する詳細は `resoloop help apply` / `resoloop help diff` で確認できます。hierarchyのdefault depthは2、findは8です。大規模worldでは `find --under` / `--direct-children` と `inspect --component` / `--member` を優先し、depth -1は避けてください。削除は --yes 必須で、Root削除は常に拒否されます。statusの `connectionId` はResoniteLink接続ごとの診断情報です。生成コンテンツのcheckpointは `worldSessionId` が一致する場合に保存IDを照合し、ワールドが変わった場合や同一性を確認できない場合は保存したpathやComponentの証拠から再解決します。
 
 ## Reflection metadata and caching
 
@@ -228,7 +228,7 @@ resoloop が生成する作業ルートには `FrooxEngine.AI_GeneratedContent` 
 
 ワールド保存・再読込後は、state の `assetFields` に記録した `$asset:` 宣言が一致する場合、import 済みアセットの `resdb:///` URL を保持します。記録のない旧 state で対応関係を確認できない場合は、変更前に `APPLY_ASSET_MIGRATION_UNVERIFIED` で停止します。アセットの実体を確認し、manifest の asset source に検証済みの保存先 URI（例: `"source": "resdb:///…"`）を明示してから `diff` を再実行してください。変更済みの宣言だけで対応を推測したり、state を削除して検査を回避したりしないでください。フィールド書き込み前に古いアセット対応の証拠を無効化します。書き込みが中断した場合は checkpoint を保持し、同じ manifest で再実行します。
 
-If a saved Component ID disappears while the connection or observed Slot ID is unchanged and another same-type Component remains on that Slot, plan/apply stops with `STABLE_COMPONENT_AMBIGUOUS` before mutation. It never adopts that candidate by type or position. Preserve the checkpoint and verify the missing binding; after a deliberate removal, back up state and remove only the confirmed stale Component key so apply can create a new managed Component.
+If the saved Component ID disappears and another same-type Component remains, plan/apply stops with `STABLE_COMPONENT_AMBIGUOUS` before mutation when the world session matches or when the world session is unknown and the observed Slot ID is unchanged. It never adopts that candidate by type or position. Preserve the checkpoint and verify the missing binding; after a deliberate removal, back up state and remove only the confirmed stale Component key so apply can create a new managed Component.
 
 ### List shrink and recreation
 

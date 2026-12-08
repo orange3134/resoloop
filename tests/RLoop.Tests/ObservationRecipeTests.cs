@@ -17,7 +17,9 @@ public sealed partial class ApplyWorkflowTests
         var state = Path.Combine(_root, "observe-state.json");
         await service.ApplyAsync(document, new ApplyOptions(state));
         client.ResetMetrics(); client.ResetWriteCounts();
+        var previousReads = client.WorldSessionReads;
         var result = await service.ObserveAsync(["$member:source.Target", "$member:target.Enabled", "$member:target.Enabled", "$member:target.enabled"], state);
+        Assert.Equal(previousReads + 1, client.WorldSessionReads);
         Assert.Equal(3, result.Count);
         Assert.Equal(2, result.Components);
         Assert.Equal(3, client.SnapshotMetrics().Requests); // session + two components
@@ -31,6 +33,14 @@ public sealed partial class ApplyWorkflowTests
         var again = await service.ObserveAsync(["$member:source.Target", "$member:target.Enabled"], state);
         Assert.Equal(result.Values["$member:target.Enabled"].ComponentId, again.Values["$member:target.Enabled"].ComponentId);
         Assert.Equal(0, client.Writes);
+
+        var legacy = JsonNode.Parse(File.ReadAllText(state))!.AsObject();
+        legacy.Remove("worldSessionId");
+        File.WriteAllText(state, legacy.ToJsonString());
+        previousReads = client.WorldSessionReads;
+        var legacyResult = await service.ObserveAsync(["$member:target.Enabled"], state);
+        Assert.True(legacyResult.Values["$member:target.Enabled"].Member.Value!.GetValue<bool>());
+        Assert.Equal(previousReads, client.WorldSessionReads);
     }
 
     [Fact]

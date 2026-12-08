@@ -49,7 +49,11 @@ public sealed partial class ApplyWorkflowTests
             ["Materials"] = JsonSerializer.Serialize(Enumerable.Repeat(StateId(state, "m1"), 4))
         });
         client.ResetWriteCounts();
-        if (reconnect) client.SessionId = "new-cli-connection";
+        if (reconnect)
+        {
+            client.SessionId = "new-cli-connection";
+            client.WorldSessionId = null;
+        }
         var checkpoint = File.ReadAllText(state);
 
         var planError = await Assert.ThrowsAsync<RLoopException>(() => service.PlanApplyAsync(changed, new ApplyOptions(state)));
