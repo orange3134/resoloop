@@ -1281,7 +1281,9 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                     existing = relocating || newManagedComponent ? null :
                         MatchComponent(node.Existing?.Components ?? [], spec.Type, ordinal, stateComponent, prepared.SameSession,
                             topologyTargets, stateComponent is not null &&
-                            HasUnchangedSlotId(prepared, stateComponent.SlotKey, node.Existing?.Id));
+                            HasUnchangedSlotId(prepared, stateComponent.SlotKey, node.Existing?.Id),
+                            rejectSavedReferenceMismatch: stateComponent is not null &&
+                            MatchesSavedSlotId(prepared, stateComponent.SlotKey, node.Existing?.Id));
                 }
                 // Like a move, a recreate needs a saved record: the first adopting apply updates existing content in place.
                 // A resumed recreate whose replaced Component is already gone starts again if the declaration shrank further.
@@ -1315,7 +1317,8 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                     // stops it with key-not-declared.
                     runtime.RelocationSource = sourceSlot is null || !string.IsNullOrEmpty(stateComponent.SupersededId) ? null :
                         MatchComponent(sourceSlot.Components, spec.Type, ordinal, stateComponent, prepared.SameSession,
-                            topologyTargets, HasUnchangedSlotId(prepared, stateComponent.SlotKey, sourceSlot.Id));
+                            topologyTargets, HasUnchangedSlotId(prepared, stateComponent.SlotKey, sourceSlot.Id),
+                            rejectSavedReferenceMismatch: MatchesSavedSlotId(prepared, stateComponent.SlotKey, sourceSlot.Id));
                     if (runtime.RelocationSource?.Id == existing?.Id) runtime.RelocationSource = null;
                     if (runtime.RelocationSource is not null)
                         (runtime.RelocationSourceSlotKey, runtime.RelocationSourceSlotId) = (stateComponent.SlotKey, sourceSlot!.Id);
@@ -2292,12 +2295,15 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         prepared.State.Slots.TryGetValue(slotKey, out var stateSlot) ? FindManagedSlot(prepared, slotKey, stateSlot) : null;
 
     private static bool HasUnchangedSlotId(PreparedApply prepared, string key, string? observedId) =>
-        prepared.Relationship != WorldSessionRelationship.Different && !string.IsNullOrWhiteSpace(observedId) &&
+        prepared.Relationship != WorldSessionRelationship.Different && MatchesSavedSlotId(prepared, key, observedId);
+
+    private static bool MatchesSavedSlotId(PreparedApply prepared, string key, string? observedId) =>
+        !string.IsNullOrWhiteSpace(observedId) &&
         prepared.SavedSlotIds.GetValueOrDefault(key) == observedId;
 
     private static ComponentSummary? MatchComponent(IReadOnlyList<ComponentSummary> components, string type, int ordinal,
         ApplyStateComponent? state, bool sameSession, StateTopology topology = default,
-        bool sameSlotId = false)
+        bool sameSlotId = false, bool rejectSavedReferenceMismatch = false)
     {
         if (state is not null && sameSession)
         {
@@ -2313,7 +2319,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                 ["Inspect the saved Component binding before applying again."]);
         var matches = state is null
             ? StableComponentCandidates(components, type, null, null, null)
-            : SavedComponentCandidates(components, state, topology);
+            : SavedComponentCandidates(components, state, topology, rejectSavedReferenceMismatch);
         if (matches.Length > 1 && state is not null && (state.MemberNames is not null || state.IdentityValues is not null))
             throw new RLoopException("STABLE_COMPONENT_AMBIGUOUS",
                 $"Stable Component on Slot '{state.SlotKey}' matches multiple runtime Components.", ExitCodes.ValidationFailed,
@@ -2363,7 +2369,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
             {
                 // The declaration selects the member names. The checkpoint still supplies their previous targets.
                 // Pruning a key with no declaration uses all its saved references.
-                if (current is not null && !TryGetReferenceSelector(current, reference.Key, out _))
+                if (current is not null && !current.TryGetReferenceSelector(reference.Key, out _))
                 {
                     reduced = true;
                     continue;
@@ -2411,10 +2417,12 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
     }
 
     private static ComponentSummary[] SavedComponentCandidates(IReadOnlyList<ComponentSummary> components,
-        ApplyStateComponent state, StateTopology topology)
+        ApplyStateComponent state, StateTopology topology, bool rejectSavedReferenceMismatch = false)
     {
         var matches = StableComponentCandidates(components, state.Type, topology.Reduced ? null : state.ComponentIndex,
             state.MemberNames, state.IdentityValues, topology.Targets);
+        if (rejectSavedReferenceMismatch && matches.Length == 0 && topology.Targets is { Count: > 0 } targets)
+            RejectSavedReferenceMismatch(components, state, targets);
         if (!topology.Reduced || (!topology.Unresolved && matches.Length == 1)) return matches;
 
         var sameTypeIds = components.Where(candidate => TypeNamesEquivalent(candidate.Type, state.Type))
@@ -2431,6 +2439,32 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
             ["Inspect the existing Components and their saved reference targets before applying again."]);
     }
 
+    private static void RejectSavedReferenceMismatch(IReadOnlyList<ComponentSummary> components, ApplyStateComponent state,
+        IReadOnlyDictionary<string, string> targets)
+    {
+        if (string.IsNullOrEmpty(state.Id)) return;
+        var candidates = StableComponentCandidates(components, state.Type, null, state.MemberNames, state.IdentityValues);
+        var observed = candidates.FirstOrDefault(candidate => candidate.Id == state.Id);
+        if (observed is null) return;
+
+        // A saved raw ID in the observed Slot is enough to detect a contradiction, not to adopt the Component.
+        var members = targets.Where(reference => !MatchesReferenceTarget(observed, reference))
+            .Select(reference => reference.Key).ToArray();
+        throw new RLoopException("STABLE_COMPONENT_AMBIGUOUS",
+            $"Saved Component '{state.Id}' is still on Slot '{state.SlotKey}', but its saved reference targets no longer match. No mutations were performed.",
+            ExitCodes.ValidationFailed,
+            new Dictionary<string, object?>
+            {
+                ["reason"] = "saved-reference-mismatch", ["savedId"] = state.Id, ["slotKey"] = state.SlotKey,
+                ["candidateIds"] = candidates.Select(candidate => candidate.Id).ToArray(), ["members"] = members
+            },
+            ["Inspect the existing Component and its references. If a driver owns the reference, remove the driven reference from the receiving declaration and review a new diff."]);
+    }
+
+    private static bool MatchesReferenceTarget(ComponentSummary component, KeyValuePair<string, string> reference) =>
+        component.Members?.TryGetValue(reference.Key, out var value) == true &&
+        value.Kind == "reference" && value.TargetId == reference.Value;
+
     private static ComponentSummary[] StableComponentCandidates(IReadOnlyList<ComponentSummary> components, string type,
         int? componentIndex, IReadOnlyList<string>? memberNames, IReadOnlyDictionary<string, string>? identityValues,
         IReadOnlyDictionary<string, string>? referenceTargets = null)
@@ -2445,8 +2479,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                 (IsReferenceList(value) || MemberMatchesRaw(value, identity.Value)))).ToArray();
         if (referenceTargets is not null)
             candidates = candidates.Where(component => referenceTargets.All(reference =>
-                component.Members?.TryGetValue(reference.Key, out var value) == true &&
-                value.Kind == "reference" && value.TargetId == reference.Value)).ToArray();
+                MatchesReferenceTarget(component, reference))).ToArray();
         if (candidates.Length <= 1) return candidates;
         if ((identityValues is null || identityValues.Count == 0) && componentIndex is >= 0 && componentIndex < components.Count)
         {
@@ -2469,7 +2502,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
             {
                 // Target IDs change on every world load. A single reference is recorded as a selector below;
                 // a reference list is not used as identity evidence.
-                if (TryGetReferenceSelector(component.Spec, name, out _) || DeclaresReferenceList(component.Spec, name)) continue;
+                if (component.Spec.TryGetReferenceSelector(name, out _) || DeclaresReferenceList(component.Spec, name)) continue;
                 if (resolvedFields?.TryGetValue(name, out var resolved) == true) identityValues[name] = resolved;
                 else if (component.AppliedOnCreate?.TryGetValue(name, out var initial) == true) identityValues[name] = initial;
                 else if (component.Existing?.Members?.TryGetValue(name, out var current) == true) identityValues[name] = MemberRaw(current);
@@ -2480,7 +2513,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         var written = component.Existing is null && resolvedFields is null ? component.AppliedOnCreate ?? new Dictionary<string, string>() : null;
         var referenceSelectors = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var name in memberNames)
-            if ((written is null || written.ContainsKey(name)) && TryGetReferenceSelector(component.Spec, name, out var selector))
+            if ((written is null || written.ContainsKey(name)) && component.Spec.TryGetReferenceSelector(name, out var selector))
                 referenceSelectors[name] = selector;
         // Record asset references only once the fields are written. Earlier checkpoints keep the last applied record,
         // and an empty record still tells a current state apart from one written before this was recorded.
@@ -2492,25 +2525,8 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
             referenceSelectors.Count == 0 ? null : referenceSelectors, assetFields, component.SupersededId);
     }
 
-    private static bool TryGetDeclaredField(ApplyComponentSpec component, string memberName, out JsonElement value)
-    {
-        value = default;
-        return component.Fields?.TryGetValue(memberName, out value) == true ||
-               component.InitialFields?.TryGetValue(memberName, out value) == true;
-    }
-
     private static bool DeclaresReferenceList(ApplyComponentSpec component, string memberName) =>
-        TryGetDeclaredField(component, memberName, out var value) && value.ValueKind == JsonValueKind.Array && ContainsWorldReference(value);
-
-    private static bool TryGetReferenceSelector(ApplyComponentSpec component, string memberName, out string selector)
-    {
-        selector = string.Empty;
-        if (!TryGetDeclaredField(component, memberName, out var value) || value.ValueKind != JsonValueKind.String) return false;
-        var raw = value.GetString() ?? string.Empty;
-        if (!StableSelectorSyntax.TryParse(raw, out var parsed) || parsed!.Kind == "member" && parsed.MemberName is null) return false;
-        selector = raw;
-        return true;
-    }
+        component.TryGetDeclaredField(memberName, out var value) && value.ValueKind == JsonValueKind.Array && ContainsWorldReference(value);
 
     private static bool SlotNeedsUpdate(SlotInfo existing, ApplySlotSpec desired) =>
         existing.Name != desired.Name ||

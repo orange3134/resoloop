@@ -1551,6 +1551,7 @@ public sealed partial class ApplyWorkflowTests : IDisposable
         public List<(string? ColorProfile, int Width, int Height)> PixelImports { get; } = [];
         public string ImportUrlPrefix { get; set; } = "resdb:///asset-";
         public List<string> DescribedTypes { get; } = [];
+        public Dictionary<(string Type, string Member), MemberDefinitionInfo> ReflectedMembers { get; } = [];
         // Members kept as lists: string elements are references, other elements values. ResoniteLink 0.13.1 replaces only
         // the leading elements and cannot remove any (Resonite 2026.9.18.82): [A,B] stays [A,B] after [A], [] changes
         // nothing, and [B] then gives [B,B].
@@ -1711,6 +1712,7 @@ public sealed partial class ApplyWorkflowTests : IDisposable
             if (!_knownMembers.TryGetValue(type, out var known))
                 throw new RLoopException("COMPONENT_TYPE_NOT_FOUND", type, ExitCodes.NotFound);
             IReadOnlyList<MemberDefinitionInfo> members = known.Select(name =>
+                ReflectedMembers.GetValueOrDefault((type, name)) ??
                 new MemberDefinitionInfo(name, name is "Target" or "Mesh" or "TargetValue" ? "reference" : ListMembers.Contains(name) ? "list" : "field",
                     null, name == GeneratedContentMetadata.SourceMember ? "string" : "bool", null)).ToArray();
             return Task.FromResult(new ComponentTypeInfo(type, null, null, false, members));

@@ -21,7 +21,7 @@ public static class UixRecipes
         new("boolean-state", "uix.boolean-state", "Connect any boolean field to a caller-selected typed field and two caller-defined values.",
             new Dictionary<string, string> { ["key"] = "Unique stable key prefix.", ["valueType"] = "Reflection-verified generic argument, e.g. float2 or colorX.", ["source"] = "Boolean $member selector.", ["target"] = "Typed $member selector to drive.", ["off"] = "Caller-defined value when false.", ["on"] = "Caller-defined value when true." },
             new Dictionary<string, string> { ["driver"] = "$component:<key>-driver", ["copy"] = "$component:<key>-copy" },
-            ["The target must have exactly one driver. Do not manage its driven value in fields; use initialFields only when needed.",
+            ["The target must have exactly one driver. Leave its driven value out of fields. Use initialFields for scalar defaults that are needed at creation.",
              "This is optional feedback/application binding, not a fixed pressed animation. Omit it for a button without visual feedback.",
              "Verify both transitions downstream with reversible probes. Keep logic Slots outside layout-controlled child lists."]),
         new("scroll-content", "uix.scroll-content", "Native scrollable content referencing a caller-owned viewport.",

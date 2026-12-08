@@ -206,6 +206,8 @@ include、parameter/variable、prototype/instance、repeat、asset、camera、as
 
 `validate` は接続なしのschema・値形状・key・参照検査、`validate --strict` は接続先のruntime Reflectionを使ったComponent/member検査です。`plan` はworldを変更せずcreate/update/no-opを列挙します。既存rootを初めて管理対象へ取り込む場合、inspectとplanで完全一致対象を確認してから一度だけ `--adopt` を付けます。stateがある通常の再適用では不要です。
 
+`initialFields` に書いた stable selector も、checkpoint の Component 照合条件になります。実行中に別の Component が参照先を変える場合は、駆動元の結線だけを宣言してください。確認済みの駆動元と受け側の参照が同じ宣言にある場合、strict 検証、diff、apply は変更前に停止します。旧 checkpoint の参照条件を外すときは、diff で既存の Component を再利用できることを確認してから apply してください。`observe` と Flux binding は、apply で更新した checkpoint を使います。
+
 ~~~powershell
 resoloop plan content/main.json --json
 resoloop diff content/main.json --changes-only --json
