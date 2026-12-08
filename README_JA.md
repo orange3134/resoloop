@@ -92,6 +92,8 @@ Blenderを立ち上げておく必要はありません。
 
 `resoloop doctor --project DIR` で、指定したプロジェクトの接続設定とプラグインのツールを確認できます。`resoloop help` に `plugin install` がない場合は、ソースからビルドしてください。
 
+Flux 用 DLL の診断とカタログの更新方法は、[Flux managed data and catalog](README-DETAILS.md#flux-managed-data-and-catalog) を参照してください。
+
 詳しくは[プラグインのガイド](https://github.com/orange3134/resoloop/blob/main/docs/PLUGINS.ja.md)と[最小の例](https://github.com/orange3134/resoloop/tree/main/examples/plugins/hello)を参照してください。
 
 ## さらに詳しく

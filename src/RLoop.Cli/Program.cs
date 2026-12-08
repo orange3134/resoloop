@@ -419,10 +419,19 @@ public static partial class Program
                 ? Path.GetFullPath(value, projectRoot) : value;
 
         var config = resolution.Config;
+        var managedData = config.ResoniteManagedDataPath;
+        try
+        {
+            managedData = FromProject("resoniteManagedDataPath", managedData);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            // Keep the configured value so the optional managed-data checks can report the invalid path.
+        }
         return config with
         {
             ResoniteLogPath = FromProject("resoniteLogPath", config.ResoniteLogPath),
-            ResoniteManagedDataPath = FromProject("resoniteManagedDataPath", config.ResoniteManagedDataPath),
+            ResoniteManagedDataPath = managedData,
             FluxExecutable = config.FluxExecutable is { } executable && Path.GetFileName(executable) != executable
                 ? FromProject("fluxExecutable", executable) : config.FluxExecutable
         };
@@ -443,13 +452,14 @@ public static partial class Program
             checks.Add(new DoctorCheck("resonite-link-url", "fail", true, ex.Message, ex.Suggestions.FirstOrDefault()));
         }
 
+        SessionInfo? session = null;
         if (uri is not null)
         {
             try
             {
                 await using var client = new ResoniteLinkClientAdapter(TimeSpan.FromSeconds(config.TimeoutSeconds), ReflectionCacheFrom(args));
                 await client.ConnectAsync(uri, TimeSpan.FromSeconds(config.TimeoutSeconds), cancellationToken);
-                var session = await client.GetSessionInfoAsync(cancellationToken);
+                session = await client.GetSessionInfoAsync(cancellationToken);
                 checks.Add(new DoctorCheck("resonite-connection", "pass", true,
                     $"Connected to Resonite {session.ResoniteVersion ?? "unknown"} through ResoniteLink {session.ResoniteLinkVersion ?? "unknown"}."));
             }
@@ -482,6 +492,7 @@ public static partial class Program
         }
 
         checks.Add(await ManagedDataCheckAsync(config.ResoniteManagedDataPath, fluxStatus, flux, cancellationToken));
+        checks.Add(FluxNodeComparisonCheck(config.ResoniteManagedDataPath, session is not null));
         checks.Add(PathCheck("resonite-log", config.ResoniteLogPath,
             "Set RESONITE_LOG_PATH when resoloop logs is needed."));
 
@@ -530,14 +541,14 @@ public static partial class Program
     private static async Task<DoctorCheck> ManagedDataCheckAsync(string? path, FluxToolStatus? fluxStatus,
         IFluxTool flux, CancellationToken cancellationToken)
     {
-        if (fluxStatus?.Available != true)
-            return new DoctorCheck("resonite-managed-data", "warning", false,
-                string.IsNullOrWhiteSpace(path)
-                    ? "Not configured, and Flux-SDK availability was not confirmed."
-                    : $"Configured path was not probed because Flux-SDK availability was not confirmed: {Path.GetFullPath(path)}.",
-                "Install Flux-SDK or set RESONITE_MANAGED_DATA_PATH before ProtoFlux work.");
         try
         {
+            if (fluxStatus?.Available != true)
+                return new DoctorCheck("resonite-managed-data", "warning", false,
+                    string.IsNullOrWhiteSpace(path)
+                        ? "Not configured, and Flux-SDK availability was not confirmed."
+                        : $"Configured path was not probed because Flux-SDK availability was not confirmed: {Path.GetFullPath(path)}.",
+                    "Install Flux-SDK or set RESONITE_MANAGED_DATA_PATH before ProtoFlux work.");
             var probe = await FluxManagedDataProbe.RunAsync(flux, path, cancellationToken);
             if (probe.Success)
                 return new DoctorCheck("resonite-managed-data", "pass", false,
