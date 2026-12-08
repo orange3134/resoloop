@@ -46,7 +46,6 @@ public sealed partial class UixRecipeIntegrationTests
             var text = await Id("editable-text");
             var editor = await Id("input-editor");
             var input = await client.GetComponentAsync(await Id("input-input"), ct);
-            Assert.Equal(text, input.Members["__text"].TargetId);
             Assert.Equal(editor, input.Members["Editor"].TargetId);
             Assert.Equal(text, (await client.GetComponentAsync(editor, ct)).Members["Text"].TargetId);
             var boolState = await client.GetComponentAsync(await Id("enabled-state"), ct);

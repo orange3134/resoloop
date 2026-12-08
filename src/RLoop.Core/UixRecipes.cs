@@ -39,7 +39,7 @@ public static class UixRecipes
             new Dictionary<string, string> { ["rect"] = "$component:<key>-rect", ["button"] = "$component:<key>-button", ["input"] = "$component:<key>-input", ["editor"] = "$component:<key>-editor" },
             ["Provide an interaction Graphic and a separate styled UIX.Text, preferably below the input Slot. Put Content in that Text's initialFields so editing survives reapply.",
              "The recipe supplies no text, caret color, font, background or layout. Use native caret; do not add a static duplicate.",
-             "Check Editor.Text, TextField.__text and Editor references; actual focus/typing remain manual checks. Field edits are not keyboard input."]),
+             "Check TextField.Editor and Editor.Text. Check focus, keyboard input and saved text in Resonite before and after reopening the world."]),
         new("toggle", "uix.toggle", "Native ButtonToggle editing a shared caller-selected boolean field.",
             new Dictionary<string, string> { ["key"] = "Unique stable key prefix.", ["rect"] = "Caller-owned hit rectangle fields.", ["state"] = "Boolean $member selector, often a value-state port." },
             new Dictionary<string, string> { ["rect"] = "$component:<key>-rect", ["button"] = "$component:<key>-button", ["toggle"] = "$component:<key>-toggle" },
