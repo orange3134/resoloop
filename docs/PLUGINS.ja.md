@@ -448,7 +448,7 @@ resoloop skills sync "$PROJECT" --check --json 2>&1 >/dev/null | jq -c .error.co
 ### doctor
 
 ```output
-  resoloop doctor [--url ws://localhost:PORT] [--project DIR] [--json]
+  resoloop doctor [--url ws://localhost:PORT] [--project DIR] [--library-path DIR] [--json]
 ```
 
 - `doctor` がプラグインの tools を検査するのは、実行したときだけです。ほかの操作が tools の検査を走らせることはなく、doctor が何かを導入したり修復したりすることもありません。

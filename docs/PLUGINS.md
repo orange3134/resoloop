@@ -448,7 +448,7 @@ The text of `SKILL_SYNC_REQUIRED` (`Bundled skills or their lock need synchroniz
 ### Doctor
 
 ```output
-  resoloop doctor [--url ws://localhost:PORT] [--project DIR] [--json]
+  resoloop doctor [--url ws://localhost:PORT] [--project DIR] [--library-path DIR] [--json]
 ```
 
 - `doctor` checks the plugins' tools only when you run it. Nothing else runs a tool probe, and doctor never installs or repairs anything.
