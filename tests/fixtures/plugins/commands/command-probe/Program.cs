@@ -6,6 +6,27 @@ using System.Text.Json;
 var data = Environment.GetEnvironmentVariable("RESOLOOP_PLUGIN_DATA");
 switch (args[0])
 {
+    case "--version":
+        Console.WriteLine(Path.GetFileNameWithoutExtension(Environment.ProcessPath) == "UnknownVersion" ? "" : "1.9.0");
+        return 0;
+    case "froox-docs":
+    {
+        var output = args[Array.IndexOf(args, "--out") + 1];
+        var libraryOption = Array.IndexOf(args, "--library-path");
+        var library = libraryOption < 0 ? null : args[libraryOption + 1];
+        var node = "Probe_" + Guid.NewGuid().ToString("N");
+        File.WriteAllText(output, $"{node}:\n  FullName: Test.Nodes.{node}\n");
+        if (library is null) return 0;
+        if (File.Exists(Path.Combine(library, "fail"))) return 7;
+        if (File.Exists(Path.Combine(library, "wait")))
+        {
+            File.WriteAllText(Path.Combine(library, "started"), output);
+            Thread.Sleep(TimeSpan.FromSeconds(30));
+        }
+        if (File.Exists(Path.Combine(library, "replace"))) File.AppendAllText(Path.Combine(library, "Engine.DLL"), "new");
+        if (File.Exists(Path.Combine(library, "remove"))) File.Delete(Path.Combine(library, "Engine.DLL"));
+        return 0;
+    }
     case "record":
     {
         var environment = Environment.GetEnvironmentVariables().Keys.Cast<string>()

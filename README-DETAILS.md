@@ -373,6 +373,12 @@ resoloop flux watch examples/flux/resoloop.flux.json --json
 
 `resoloop doctor --library-path DIR --json` で DLL の探索先を指定できます。`resonite-managed-data` のプローブが失敗したら、メッセージに出た DLL と探索先を確認してください。SDK の全文が必要な場合は、同じ SDK・環境・実効パスで実在する小さな `.pg` に対して `resoloop flux check <file.pg> --json` を実行し、失敗時の `error.context.stdout` と `error.context.stderr` を読みます。`doctor --project DIR` を使った場合は、DIR に移動するか、実効の `--library-path` を絶対パスで渡してください。
 
+#### Flux managed data and catalog
+
+`flux node search` と `flux node describe` は、`--library-path DIR` または設定で明示したディレクトリについて、SDK 版、解決したディレクトリ、および直下にある `.dll` の名前・解決したリンク先・サイズ・最終更新日時（UTC）を使ってキャッシュを選びます。拡張子の大小文字は問いません。これらの値が変わるファイルの置換・追加・削除やリンク先の変更では再生成します。生成した結果は、DLL の状況が引き続き一致したときに保存します。`FLUX_NODE_CATALOG_INPUTS_CHANGED` が出たら、DLL の更新が終わってから同じコマンドを実行してください。
+
+同じパス、サイズ、記録時刻を持つ差し替えや、SDK が設定ディレクトリ外から読み込む DLL は、この指紋で検知できないことがあります。再生成するには `resoloop flux node search QUERY --library-path DIR --refresh` を使います。SDK が自動探索した DLL のパスと一覧は取得できないため、自動探索時と指紋を確定できないときは毎回生成し、永続キャッシュのパスは表示しません。
+
 弾、標的、エフェクトなど多数の同型オブジェクトは、各templateへ完全なFlux graphを複製せず、template側を不可避なDriverやadapterだけに留めます。instance stateは`Projectile/Active`のような型付き・名前空間付きDynamicVariableへ置き、上限付きpoolを1つのcontroller moduleから走査、確保、更新、完全reset、再利用します。これによりpool数を増やしてもProtoFlux module数とdeploy costが比例増加しません。[PooledProjectiles.pg](examples/flux/PooledProjectiles.pg)と[manifest](examples/flux/pooled-projectiles.flux.json)が最小例です。
 
 `flux deploy-manifest`の再実行では、source/依存hashと各binding名・方向・実際の接続先を確認し、一致すればワールド再読込後もmoduleを保持します。IDが同じでも配線を観測し、入れ替わった接続や曖昧な構造をno-opにはしません。`moduleSlotIdBefore` / `moduleSlotIdAfter`と各moduleの`reason`で結果を確認してください。0.2.0のbinding付きstateからは一度再deployが必要です。検証不能な構造も再deployになるため、保持したいruntime stateがある場合は退避してから実行します。[判定と互換性の詳細](docs/DECLARATIVE.md)を参照してください。

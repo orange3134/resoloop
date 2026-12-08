@@ -1,6 +1,5 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
+using RLoop.Core;
 
 namespace RLoop.Flux;
 
@@ -10,7 +9,7 @@ public sealed record FluxNodeDefinition(string Name, string FullName, string Cat
     IReadOnlyList<FluxNodePort> Inputs, IReadOnlyList<FluxNodePort> Outputs, IReadOnlyList<FluxNodePort> Globals);
 
 public sealed record FluxNodeCatalogDocument(string FluxSdkVersion, string LibraryIdentity, DateTimeOffset GeneratedAt,
-    IReadOnlyList<FluxNodeDefinition> Nodes, string CachePath);
+    IReadOnlyList<FluxNodeDefinition> Nodes, string? CachePath);
 
 public static class FluxNodeCatalog
 {
@@ -19,32 +18,64 @@ public static class FluxNodeCatalog
     {
         var status = await tool.GetStatusAsync(cancellationToken);
         var version = status.Version ?? "unknown";
-        var libraryIdentity = string.IsNullOrWhiteSpace(libraryPath) ? "auto" : Path.GetFullPath(libraryPath);
-        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(version + "\n" + libraryIdentity)))[..16];
-        var cachePath = Path.Combine(Path.GetFullPath(cacheDirectory), $"nodes-{Safe(version)}-{key}.json");
-        if (!refresh && File.Exists(cachePath))
+        var configuredPath = string.IsNullOrWhiteSpace(libraryPath) ? null : Path.GetFullPath(libraryPath);
+        var knownVersion = status.Available && Version.TryParse(version.Split(['+', '-'], 2)[0], out var parsedVersion)
+            && parsedVersion.Build >= 0;
+        var key = knownVersion && configuredPath is not null
+            ? FluxCatalogInputs.TryGetKey(version, configuredPath, cancellationToken)
+            : null;
+        var cachePath = key is null ? null : Path.Combine(Path.GetFullPath(cacheDirectory), $"nodes-v2-{key}.json");
+        if (!refresh && cachePath is not null && File.Exists(cachePath))
         {
-            var cached = JsonSerializer.Deserialize<FluxNodeCatalogDocument>(await File.ReadAllTextAsync(cachePath, cancellationToken), JsonOptions);
+            // Let a refresh publish a replacement while this call is still reading the old file.
+            await using var stream = File.Open(cachePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            var cached = await JsonSerializer.DeserializeAsync<FluxNodeCatalogDocument>(stream, JsonOptions, cancellationToken);
             if (cached is not null) return cached with { CachePath = cachePath };
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
-        var temporary = cachePath + ".metadata.tmp";
+        var scratch = cachePath is null ? Directory.CreateTempSubdirectory("resoloop-flux-catalog-") : null;
+        var directory = scratch?.FullName ?? Path.GetDirectoryName(cachePath)!;
+        Directory.CreateDirectory(directory);
+        var temporary = Path.Combine(directory, $".nodes-{Guid.NewGuid():N}.tmp");
+        var metadataPath = temporary + ".metadata";
+        var documentPath = temporary + ".json";
         try
         {
-            var result = await tool.GenerateNodeDocsAsync(temporary, libraryPath, cancellationToken);
-            if (!result.Success || !File.Exists(temporary))
-                throw new RLoop.Core.RLoopException("FLUX_NODE_CATALOG_FAILED",
-                    "Flux-SDK could not generate Froox node metadata.", RLoop.Core.ExitCodes.ExternalToolFailed,
+            var result = await tool.GenerateNodeDocsAsync(metadataPath, configuredPath, cancellationToken);
+            if (!result.Success || !File.Exists(metadataPath))
+                throw new RLoopException("FLUX_NODE_CATALOG_FAILED",
+                    "Flux-SDK could not generate Froox node metadata.", ExitCodes.ExternalToolFailed,
                     new Dictionary<string, object?> { ["stdout"] = result.StandardOutput, ["stderr"] = result.StandardError });
-            var nodes = Parse(await File.ReadAllTextAsync(temporary, cancellationToken));
-            var document = new FluxNodeCatalogDocument(version, libraryIdentity, DateTimeOffset.UtcNow, nodes, cachePath);
-            await File.WriteAllTextAsync(cachePath, JsonSerializer.Serialize(document, JsonOptions) + "\n", cancellationToken);
+            var nodes = Parse(await File.ReadAllTextAsync(metadataPath, cancellationToken));
+            var document = new FluxNodeCatalogDocument(version, configuredPath ?? "auto", DateTimeOffset.UtcNow, nodes, cachePath);
+            if (cachePath is null) return document;
+
+            await File.WriteAllTextAsync(documentPath, JsonSerializer.Serialize(document, JsonOptions) + "\n", cancellationToken);
+            if (FluxCatalogInputs.TryGetKey(version, configuredPath!, cancellationToken) != key)
+                throw new RLoopException("FLUX_NODE_CATALOG_INPUTS_CHANGED",
+                    $"Managed DLL inputs at '{configuredPath}' changed or became unavailable during catalog generation.",
+                    ExitCodes.ExternalToolFailed,
+                    suggestions: ["Finish updating the managed DLL directory, then rerun the command."]);
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                File.Move(documentPath, cachePath, overwrite: true);
+            }
+            catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows())
+            {
+                WindowsCatalogFileSystem.Replace(documentPath, cachePath);
+            }
+            catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 0xffff) == 32)
+            {
+                WindowsCatalogFileSystem.Replace(documentPath, cachePath);
+            }
             return document;
         }
         finally
         {
-            if (File.Exists(temporary)) File.Delete(temporary);
+            File.Delete(metadataPath);
+            File.Delete(documentPath);
+            scratch?.Delete();
         }
     }
 
@@ -96,8 +127,6 @@ public static class FluxNodeCatalog
 
     private static string Unquote(string value) => value.Length >= 2 && value[0] == '"' && value[^1] == '"'
         ? value[1..^1].Replace("\\\"", "\"") : value;
-    private static string Safe(string value) => string.Concat(value.Select(character => char.IsLetterOrDigit(character) ? character : '-'));
-
     private sealed class Builder(string name)
     {
         public string Name { get; } = name;
