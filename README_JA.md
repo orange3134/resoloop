@@ -18,7 +18,7 @@ resoloop は、Codex や Claude Code などの AI エージェントから Reson
 必要なもの:
 
 - Windows 10 / 11
-- [`.NET 10 SDK`](https://dotnet.microsoft.com/download/dotnet/10.0)
+- [`.NET 11 SDK`](https://dotnet.microsoft.com/download/dotnet/11.0)
 - Resonite
 - Codex、Claude Code などの AI コーディングエージェント
 

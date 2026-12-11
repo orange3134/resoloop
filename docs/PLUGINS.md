@@ -43,7 +43,7 @@ A minimal example that uses all four features is in [`examples/plugins/hello/`](
 
 Prerequisites:
 
-- A `resoloop` with plugin support on your `PATH`. If you build it from a checkout (`dotnet build ResoLoop.slnx`), a wrapper script named `resoloop` containing `exec dotnet "<checkout>/src/RLoop.Cli/bin/Debug/net10.0/resoloop.dll" "$@"` is enough.
+- A `resoloop` with plugin support on your `PATH`. If you build it from a checkout (`dotnet build ResoLoop.slnx`), a wrapper script named `resoloop` containing `exec dotnet "<checkout>/src/RLoop.Cli/bin/Debug/net11.0/resoloop.dll" "$@"` is enough.
 - `git` on `PATH`. The installer always uses it, also to classify a local directory.
 - `uv` on `PATH`. The example's command runs through `uv`, which looks for a Python 3.10 or later and may download one when it finds none.
 - `jq` is optional. The commands below use it only to pick fields out of JSON output.
