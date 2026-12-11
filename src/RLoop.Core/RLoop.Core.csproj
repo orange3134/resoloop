@@ -4,6 +4,9 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="RLoop.Tests" />
+    <PackageReference Include="Magick.NET-Q8-AnyCPU" GeneratePathProperty="true" />
+    <None Include="$(PkgMagick_NET-Q8-AnyCPU)/Notice.txt" Link="licenses/Magick.NET/Notice.txt"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="StbImageSharp" />
     <EmbeddedResource Include="../../skills/codex/resonite-uix/SKILL.md" LogicalName="RLoop.Core.Skills.resonite-uix.SKILL.md" />
     <EmbeddedResource Include="../../skills/codex/resonite-uix/references/*.md" LogicalName="RLoop.Core.Skills.resonite-uix.references.%(Filename)%(Extension)" />
