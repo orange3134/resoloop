@@ -73,7 +73,7 @@ public sealed class FluxBindingVerificationIntegrationTests
                     new("Result","drive","$member:target.Value",targetMember,"member","bool")])
             };
             async Task<string?> Resolve(FluxModuleSpec _, CancellationToken token) =>
-                (await client.GetSlotAsync(root, 1, false, token)).Children.SingleOrDefault(slot => slot.Name == "BindingReview")?.Id;
+                (await client.GetSlotAsync(root, 1, false, token)).Children.SingleOrDefault(slot => slot.Name == "BindingReview.pg")?.Id;
             async Task<bool> Verify(string id, FluxResolvedModuleBindings bindings, CancellationToken token) =>
                 FluxSdkBindingInspector.Verify(await client.GetSlotAsync(id, 1, true, token), bindings.InputMap, bindings.OutputMap);
             var tool = new FluxProcessTool(Environment.GetEnvironmentVariable("RESOLOOP_FLUX_EXECUTABLE") ?? "flux-sdk", new FluxSdkDeployer());

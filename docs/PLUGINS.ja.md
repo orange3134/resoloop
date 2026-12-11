@@ -43,7 +43,7 @@
 
 前提条件は次のとおりです。
 
-- プラグインに対応した `resoloop` が `PATH` にあること。チェックアウトからビルドする場合（`dotnet build ResoLoop.slnx`）は、`exec dotnet "<checkout>/src/RLoop.Cli/bin/Debug/net10.0/resoloop.dll" "$@"` を書いた、`resoloop` という名前のラッパースクリプトがあれば足ります。
+- プラグインに対応した `resoloop` が `PATH` にあること。チェックアウトからビルドする場合（`dotnet build ResoLoop.slnx`）は、`exec dotnet "<checkout>/src/RLoop.Cli/bin/Debug/net11.0/resoloop.dll" "$@"` を書いた、`resoloop` という名前のラッパースクリプトがあれば足ります。
 - `git` が `PATH` にあること。導入処理は常に `git` を使い、ローカルのディレクトリの分類にも使います。
 - `uv` が `PATH` にあること。例のコマンドは `uv` 経由で動きます。`uv` は Python 3.10 以降を探し、見つからなければダウンロードすることがあります。
 - `jq` は任意です。以下のコマンドは JSON の出力から欄を取り出すためにだけ `jq` を使います。

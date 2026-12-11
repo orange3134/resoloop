@@ -4,7 +4,7 @@ public sealed record FluxCompatibilityResult(bool Compatible, string? Version, s
 
 public static class FluxCompatibility
 {
-    public const string SupportedSeries = "1.9";
+    public const string SupportedSeries = "1.11";
 
     public static FluxCompatibilityResult Check(string? version)
     {

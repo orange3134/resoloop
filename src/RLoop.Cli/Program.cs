@@ -468,7 +468,7 @@ public static partial class Program
             fluxStatus = status;
             if (!status.Available)
                 checks.Add(new DoctorCheck("flux-sdk", "warning", false, $"'{status.Executable}' is not available.",
-                    "Install Papaltine.FluxSDK 1.9.0 when ProtoFlux development is needed."));
+                    "Install Papaltine.FluxSDK 1.11.0 when ProtoFlux development is needed."));
             else if (FluxCompatibility.Check(status.Version) is { Compatible: false } compatibility)
                 checks.Add(new DoctorCheck("flux-sdk", "warning", false, $"{status.Executable} {status.Version}", compatibility.Message));
             else
@@ -478,7 +478,7 @@ public static partial class Program
         catch (Exception ex)
         {
             checks.Add(new DoctorCheck("flux-sdk", "warning", false, ex.Message,
-                "Check RESOLOOP_FLUX_EXECUTABLE or install Papaltine.FluxSDK 1.9.0."));
+                "Check RESOLOOP_FLUX_EXECUTABLE or install Papaltine.FluxSDK 1.11.0."));
         }
 
         checks.Add(await ManagedDataCheckAsync(config.ResoniteManagedDataPath, fluxStatus, flux, cancellationToken));
@@ -1030,7 +1030,7 @@ public static partial class Program
             async Task<string?> ResolveModuleSlot(FluxModuleSpec module, CancellationToken cancellationToken)
             {
                 var parent = await client.GetSlotAsync(parentId, 1, false, cancellationToken);
-                var names = new[] { module.Module, FluxManifestOrchestrator.ModuleChildName(module) }
+                var names = new[] { module.Module.Replace('\\', '/') + ".pg", FluxManifestOrchestrator.ModuleChildName(module) }
                     .Distinct(StringComparer.Ordinal).ToArray();
                 var matches = parent.Children.Where(child => names.Contains(child.Name, StringComparer.Ordinal)).ToArray();
                 if (matches.Length > 1)
@@ -1042,7 +1042,7 @@ public static partial class Program
             }
             async Task<bool> VerifyModuleBindings(string moduleSlotId, FluxResolvedModuleBindings bindings, CancellationToken cancellationToken)
             {
-                // SDK 1.9.0 keeps its named I/O nodes directly below the module child.
+                // The SDK keeps its named I/O nodes directly below the module child.
                 var module = await client.GetSlotAsync(moduleSlotId, 1, true, cancellationToken);
                 return FluxSdkBindingInspector.Verify(module, bindings.InputMap, bindings.OutputMap);
             }

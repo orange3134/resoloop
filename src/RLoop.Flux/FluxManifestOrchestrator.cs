@@ -120,6 +120,14 @@ public sealed class FluxManifestOrchestrator(IFluxTool flux)
                     moduleBindings?.Bindings));
                 return Report(false);
             }
+            if (targets.Count > 0 && verifyModuleBindings is not null &&
+                !await verifyModuleBindings(afterSlotId, moduleBindings!, cancellationToken))
+            {
+                results.Add(new FluxModuleDeployment(module.Name, previous is null ? "create" : "update",
+                    "deployed module has unverified bindings", true, false, beforeSlotId, afterSlotId,
+                    "The observed source/drive connections do not match the requested bindings.", moduleBindings!.Bindings));
+                return Report(false);
+            }
             state.Modules[module.Name] = new ModuleState(hash, afterSlotId, targets);
             state.ParentSlotId = parentSlotId;
             state.SessionId = sessionId;
@@ -275,7 +283,7 @@ public sealed class FluxManifestOrchestrator(IFluxTool flux)
                     ExitCodes.ValidationFailed, new Dictionary<string, object?> { ["portType"] = port.Type, ["modifier"] = port.Modifier });
             if (port.Modifier == "global" && IsInterfaceName(port.Type))
                 throw new RLoopException("FLUX_INTERFACE_GLOBAL_UNSUPPORTED",
-                    $"Flux-SDK 1.9.x cannot safely deploy interface global input '{module.Name}.{binding.Key}' ({port.Type}).",
+                    $"ResoLoop does not support interface global input '{module.Name}.{binding.Key}' ({port.Type}).",
                     ExitCodes.ValidationFailed, new Dictionary<string, object?> { ["module"] = module.Name,
                         ["binding"] = binding.Key, ["portType"] = port.Type },
                     ["Use an element input with a concrete Component type, then convert it to a global inside the module with asDrivenGlobal.",
@@ -387,9 +395,9 @@ public sealed class FluxManifestOrchestrator(IFluxTool flux)
         return new LoadedManifest(path, directory, project, manifest);
     }
 
-    /// <summary>The name of the Slot a module deploys as below its parent: the last segment of its module path.</summary>
+    /// <summary>Flux-SDK 1.11 adds .pg to the module declaration when naming the direct child.</summary>
     public static string ModuleChildName(FluxModuleSpec module) =>
-        module.Module.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? module.Module;
+        (module.Module.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? module.Module) + ".pg";
 
     private static IReadOnlyList<FluxModuleSpec> Topological(IReadOnlyList<FluxModuleSpec> modules)
     {

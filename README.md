@@ -18,7 +18,7 @@ You can also import existing content without changing the world, then search and
 Requirements:
 
 - Windows 10 or 11
-- [`.NET 10 SDK`](https://dotnet.microsoft.com/download/dotnet/10.0)
+- [`.NET 11 SDK`](https://dotnet.microsoft.com/download/dotnet/11.0)
 - Resonite
 - An AI coding agent such as Codex or Claude Code
 
