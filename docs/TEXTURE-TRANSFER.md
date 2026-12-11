@@ -22,8 +22,10 @@ resoloop apply content/prop-v1/model.apply.json --state .resoloop/state/prop.jso
 ## `data`の動作
 
 - 対象は、kindが`texture`（`texture2d`）で、このapplyで取り込む（plan/diffの`create`）assetです。`resdb:`などのURIのasset、取り込み済みで変わっていないassetは今までどおりです
-- 読める形式はPNG・JPEG・BMP・TGA・GIF（最初のframe）・PSDです。16bitのPNGは8bitに落ちます。JPEGのEXIFの向きは反映しません（Resoniteの`file`の取り込みも反映しないため、見た目は同じです）
-- plan/diff（applyの変更前の準備を含む）で画像のヘッダーを確かめ、読めない形式（WebPなど）とHDR（Radiance `.hdr`）は`ASSET_TEXTURE_UNDECODABLE`（終了コード6）で止まります。ワールドもassetも変えません。`context`にasset key（`asset`）、パス（`source`）、理由（`reason`: `unknown-format`・`hdr`・`decode-failed`）が入ります。8bitのPNGなどに変換するか、Resoniteがこのファイルを開ける構成なら`file`を使ってください。自動で`file`に切り替えることはしません
+- PNG・JPEG・BMP・TGA・GIF（先頭フレーム）・PSD に加え、静止画の WebP（可逆・非可逆、アルファ付き）、単一ページの 8 ビット RGB/RGBA TIFF、SDR の AVIF（アルファ付き）を読み込めます。追加形式はファイルの内容から識別します。TIFF は画素形式（PhotometricInterpretation）が RGB の画像に対応し、圧縮方式は同梱デコーダーが扱える範囲です。JPEG 圧縮 TIFF でも画素形式が YCbCr のものは対象外です。
+- 画素は上の行から RGBA8 で送り、アルファがない画像は不透明になります。16 ビット PNG と対応する高ビット深度の SDR AVIF は 8 ビットに変換します。JPEG の EXIF の向きは従来どおり反映しません。転送時の色プロファイルは sRGB です。ICC プロファイルや広色域の保持、独自の色補正は行いません。
+- plan/diff と apply は、新規・変更された画像の形式とメタデータを取り込み前に検査します。対象外の画像はワールドを変更する前に `ASSET_TEXTURE_UNDECODABLE`（終了コード 6）で止まり、`context` に asset key（`asset`）、パス（`source`）、理由（`reason`）が入ります。理由は未対応形式が `unknown-format`、WebP/AVIF のアニメーションが `animation`、複数ページ TIFF が `multi-page`、対象外の TIFF 画素形式が `unsupported-tiff`、Radiance HDR や PQ/HLG と識別した AVIF が `hdr` です。追加形式のメタデータを読めないときは `invalid-header`、同梱デコーダーが起動できないときは `decoder-unavailable` です。
+- 画素データの破損は取り込み時の復号で判明することがあります（`decode-failed`）。画像は 1 枚ずつ復号します。必要なフレームを 8 ビット PNG に書き出すか、Resonite から同じファイルが開ける場合は `file` を使えます。
 - audioは`data`でもファイルのパスで取り込みます。新規に取り込むaudioがあると、plan/diffが警告`ASSET_AUDIO_FILE_TRANSFER`を出します（別ホストのResoniteでは失敗しえます）
 - 取り込み済みかどうかは、今までどおりCLI側で計算した画像ファイルのSHA-256（stateの`sourceHash`）で判定します。`file`と`data`を切り替えても、変わっていない画像は取り込み直しません
 

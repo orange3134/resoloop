@@ -48,11 +48,24 @@ jobs:
         run: |
           $toolPath = Join-Path $env:RUNNER_TEMP "resoloop-tool"
           $projectPath = Join-Path $env:RUNNER_TEMP "resoloop-init-smoke"
-          dotnet tool install ResoLoop --tool-path $toolPath --add-source artifacts --version $env:PACKAGE_VERSION
+          dotnet tool install ResoLoop --tool-path $toolPath --source artifacts --version $env:PACKAGE_VERSION
           & (Join-Path $toolPath "resoloop.exe") --version
           & (Join-Path $toolPath "resoloop.exe") init $projectPath
           & (Join-Path $toolPath "resoloop.exe") skills sync $projectPath --check
           & (Join-Path $toolPath "resoloop.exe") validate (Join-Path $projectPath "content/main.json") --json
+
+      - name: Decode textures with the installed tool assemblies
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $store = Join-Path $env:RUNNER_TEMP "resoloop-tool/.store"
+          $runtime = Get-ChildItem $store -Recurse -Filter resoloop.runtimeconfig.json
+          if (@($runtime).Count -ne 1) { throw "Expected one installed ResoLoop runtime" }
+          $tool = $runtime.DirectoryName
+          $probe = Join-Path $env:RUNNER_TEMP "texture-probe"
+          dotnet build tests/package-smoke/TextureSmoke.cs -c Release -o $probe
+          Copy-Item "$probe/TextureSmoke.dll" $tool
+          dotnet exec --runtimeconfig $runtime.FullName --depsfile "$tool/resoloop.deps.json" "$tool/TextureSmoke.dll" tests/fixtures/textures
 
       - name: Upload package
         uses: actions/upload-artifact@v7

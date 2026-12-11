@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 using RLoop.Core;
 
 namespace RLoop.Tests;
@@ -12,9 +11,10 @@ public sealed partial class ApplyWorkflowTests
     public async Task DataTransferStopsOnUndecodableTextureBeforeAnyChange()
     {
         File.WriteAllBytes(Path.Combine(_root, "good.png"), TestPng.Encode(1, 1, TestPng.Rgba, 8, [1, 2, 3, 255]));
-        File.WriteAllBytes(Path.Combine(_root, "bad.webp"), Encoding.ASCII.GetBytes("RIFF$\0\0\0WEBPVP8 \u0018\0\0\0").Concat(new byte[24]).ToArray());
+        var unsupported = Path.Combine(_root, "pages.tiff");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "textures", "animation.tiff"), unsupported);
         var document = TextureDocument("undecodable",
-            """{"good":{"kind":"texture","source":"good.png"},"bad":{"kind":"texture","source":"bad.webp"}}""", "good", "bad");
+            """{"good":{"kind":"texture","source":"good.png"},"bad":{"kind":"texture","source":"pages.tiff"}}""", "good", "bad");
         var client = new FakeResoniteClient(document);
         var state = Path.Combine(_root, "undecodable.state.json");
 
@@ -23,6 +23,8 @@ public sealed partial class ApplyWorkflowTests
 
         Assert.Equal("ASSET_TEXTURE_UNDECODABLE", ex.Code);
         Assert.Equal("bad", ex.Context["asset"]);
+        Assert.Equal(unsupported, ex.Context["source"]);
+        Assert.Equal("multi-page", ex.Context["reason"]);
         Assert.Empty(client.Mutations);
         Assert.Equal(0, client.Writes);
         Assert.Equal(0, client.AssetImports);

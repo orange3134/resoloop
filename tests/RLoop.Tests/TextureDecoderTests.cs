@@ -52,6 +52,68 @@ public sealed class TextureDecoderTests : IDisposable
         Assert.Equal("hdr", Assert.Throws<RLoopException>(() => TextureDecoder.Decode(hdr)).Context["reason"]);
     }
 
+    [Theory]
+    [InlineData("lossless.webp", 96, 0)]
+    [InlineData("rgb.webp", 255, 12)]
+    [InlineData("deflate.tiff", 255, 0)]
+    [InlineData("alpha.tiff", 96, 0)]
+    [InlineData("alpha.avif", 96, 12)]
+    [InlineData("sdr10.avif", 255, 12)]
+    [InlineData("two.gif", 255, 0)]
+    public void DecodesStillTextureByContent(string name, int bottomAlpha, int tolerance)
+    {
+        var path = Write("texture.bin", File.ReadAllBytes(Fixture(name)));
+        var image = TextureDecoder.Decode(path);
+
+        Assert.Equal((8, 8), (image.Width, image.Height));
+        Assert.Equal(8 * 8 * 4, image.Rgba.Length);
+        CheckPixel(image.Rgba.AsSpan(0, 4), [216, 32, 24, 255], tolerance);
+        CheckPixel(image.Rgba.AsSpan(image.Rgba.Length - 4), [8, 24, 216, (byte)bottomAlpha], tolerance);
+    }
+
+    private static void CheckPixel(ReadOnlySpan<byte> actual, byte[] expected, int tolerance)
+    {
+        for (var i = 0; i < 4; i++)
+            Assert.InRange(Math.Abs(actual[i] - expected[i]), 0, tolerance);
+    }
+
+    [Fact]
+    public void DecodesPrimaryImageOfAvifGridWithVisibleTiles()
+    {
+        var path = Fixture("grid.avif");
+        Assert.Null(TextureDecoder.UnsupportedReason(path));
+        var image = TextureDecoder.Decode(path);
+
+        Assert.Equal((128, 64), (image.Width, image.Height));
+        Assert.Equal(128 * 64 * 4, image.Rgba.Length);
+        CheckPixel(image.Rgba.AsSpan(0, 4), [216, 32, 24, 255], 4);
+        CheckPixel(image.Rgba.AsSpan(image.Rgba.Length - 4), [8, 24, 216, 255], 4);
+    }
+
+    [Theory]
+    [InlineData("animation.webp", "animation")]
+    [InlineData("animation.avif", "animation")]
+    [InlineData("animation.tiff", "multi-page")]
+    [InlineData("gray.tiff", "unsupported-tiff")]
+    [InlineData("rgb16.tiff", "unsupported-tiff")]
+    [InlineData("pq.avif", "hdr")]
+    public void RejectsUnsupportedMetadata(string name, string reason)
+    {
+        var path = Fixture(name);
+        Assert.Equal(reason, TextureDecoder.UnsupportedReason(path));
+        Assert.Equal(reason, Assert.Throws<RLoopException>(() => TextureDecoder.Decode(path)).Context["reason"]);
+    }
+
+    [Fact]
+    public void ReportsTruncatedWebPHeaderDuringPreflight()
+    {
+        var path = Write("broken.webp", File.ReadAllBytes(Fixture("rgb.webp"))[..16]);
+        Assert.Equal("invalid-header", TextureDecoder.UnsupportedReason(path));
+    }
+
+    private static string Fixture(string name) =>
+        Path.Combine(AppContext.BaseDirectory, "fixtures", "textures", name);
+
     private string Write(string name, byte[] bytes)
     {
         var path = Path.Combine(_root, name);
