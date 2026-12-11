@@ -319,6 +319,8 @@ public sealed partial class P1WorkflowTests : IDisposable
         var uri = new Uri("ws://localhost:12449");
         await orchestrator.DeployAsync(manifest, "Reso_OldParent", uri, null, null, "session-1", Bindings("Reso_OldSlot", "Reso_OldMember"),
             (_, _) => Task.FromResult<string?>("Reso_OldModule"));
+        var statePath = Path.Combine(_root, ".resoloop", "flux-state", Path.GetFileName(manifest));
+        var originalCheckpoint = File.ReadAllText(statePath);
         if (change == "source-changed") File.AppendAllText(Path.Combine(_root, name + ".pg"), "\n");
         var references = new Dictionary<string, string>
             { ["Source"] = "Reso_NewSlot", ["Result"] = change == "target-not-referenced" ? "Reso_OldMember" : "Reso_NewMember" };
@@ -335,8 +337,12 @@ public sealed partial class P1WorkflowTests : IDisposable
         if (expected == "update")
         {
             Assert.Equal("Reso_NewMember", fake.Requests[^1].OutputMap!["Result"]);
-            if (change != "module-child-missing")
-                Assert.StartsWith(change == "source-changed" ? "source" : "named source/drive bindings", deployment.Reason);
+            if (change is "module-child-missing" or "target-not-referenced")
+            {
+                Assert.False(reloaded.Success);
+                Assert.Equal(originalCheckpoint, File.ReadAllText(statePath));
+            }
+            else Assert.True(reloaded.Success);
             return;
         }
         Assert.Single(fake.Requests);
@@ -391,8 +397,9 @@ public sealed partial class P1WorkflowTests : IDisposable
     }
 
     [Theory]
-    [InlineData("1.9.0", true)]
-    [InlineData("1.9.3-preview", true)]
+    [InlineData("1.9.0", false)]
+    [InlineData("1.11.0", true)]
+    [InlineData("1.11.3-preview", true)]
     [InlineData("2.0.0", false)]
     [InlineData(null, false)]
     public void FluxSdkCompatibilityIsExplicit(string? version, bool expected) =>

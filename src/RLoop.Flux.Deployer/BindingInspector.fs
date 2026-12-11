@@ -4,8 +4,8 @@ open System
 open System.Collections.Generic
 open RLoop.Core
 
-/// Reads the named I/O layout emitted by the pinned Flux-SDK 1.9.0.
-/// Public source: e674229f, ResolveMain.fs and PackResoniteLink.fs (makeHelper/nodeToMessages).
+/// Reads the named I/O layout emitted by Flux-SDK.
+/// Public source: f07bd7b1, ResolveMain.fs and PackResoniteLink.fs (makeHelper/nodeToMessages).
 /// Unknown, incomplete or ambiguous layouts are not evidence for a no-op.
 type FluxSdkBindingInspector private () =
     static member Verify(moduleSlot: SlotInfo, inputs: IReadOnlyDictionary<string, string>, outputs: IReadOnlyDictionary<string, string>) : bool =
@@ -23,7 +23,7 @@ type FluxSdkBindingInspector private () =
                     Some memberValue.TargetId
                 | _ -> None
 
-        let hasType prefix (summary: ComponentSummary) =
+        let hasType (prefix: string) (summary: ComponentSummary) =
             summary.Type.StartsWith(prefix, StringComparison.Ordinal)
             && summary.Type.EndsWith(">", StringComparison.Ordinal)
 
