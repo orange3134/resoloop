@@ -1622,8 +1622,11 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         }
         SlotInfo? ResolveOwned(string key, ApplyStateSlot state)
         {
+            // An empty ID records an unconfirmed creation or a binding lost on reload.
+            // Neither authorizes pruning a later occupant of this path or its Components.
+            if (string.IsNullOrWhiteSpace(state.Id)) return null;
             if (prepared.RelocatedSlots.TryGetValue(key, out var relocated)) return relocated;
-            if (prepared.SameSession && !string.IsNullOrEmpty(state.Id)) return snapshots.GetValueOrDefault(state.Id);
+            if (prepared.SameSession) return snapshots.GetValueOrDefault(state.Id);
             // A relocatable Slot is not owned by its saved path: delete it only after its ID or evidence confirms it.
             return state.RuntimeRelocatable ? null : FindManagedSlot(prepared, key, state);
         }
@@ -1648,14 +1651,13 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         foreach (var stateComponent in prepared.State.Components.Where(x => !liveComponentKeys.Contains(x.Key) &&
                      !coveredSlotKeys.Contains(x.Value.SlotKey)).ToArray())
         {
-            // An unconfirmed creation has no Component of its own to delete; matching would pick an unrelated one.
-            if (stateComponent.Value.PendingCreate ||
+            // Keep unresolved keys out of the type/index fallback, even across another reload.
+            if (stateComponent.Value.PendingCreate || string.IsNullOrWhiteSpace(stateComponent.Value.Id) ||
                 !prepared.State.Slots.TryGetValue(stateComponent.Value.SlotKey, out var stateSlot)) continue;
             var slot = ResolveOwned(stateComponent.Value.SlotKey, stateSlot);
             if (slot is null || !IsWithin(slot.Id, rootId)) continue;
-            var canUseSavedId = prepared.SameSession && !string.IsNullOrWhiteSpace(stateComponent.Value.Id);
-            var component = canUseSavedId ? slot.Components.FirstOrDefault(x => x.Id == stateComponent.Value.Id) : null;
-            if (!canUseSavedId)
+            var component = prepared.SameSession ? slot.Components.FirstOrDefault(x => x.Id == stateComponent.Value.Id) : null;
+            if (!prepared.SameSession)
             {
                 var topology = ResolveStateTopologyTargets(prepared, stateComponent.Key, stateComponent.Value,
                     new HashSet<string>(StringComparer.Ordinal));
@@ -2827,8 +2829,8 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
             prepared.ConfirmedComponentKeys.Add(component.StableKey);
         }
 
-        if (prepared.WorldSessionId is null) return;
-        // Do not give unresolved bindings the authority of a checkpoint for this world.
+        // A later prune must distinguish missing targets from verified bindings even if
+        // discovery was unavailable when this checkpoint was written.
         foreach (var (key, slot) in prepared.State.Slots.ToArray())
             if (!prepared.ConfirmedSlotKeys.Contains(key))
                 prepared.State.Slots[key] = slot with { Id = string.Empty };

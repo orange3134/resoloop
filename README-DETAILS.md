@@ -218,6 +218,8 @@ resoloop capture content/main.json --camera main --output artifacts/main.jpg --j
 resoloop test content/main.json --json
 ~~~
 
+`resoloop diff content/main.json --deletes-only --json` で削除予定を確認します。再読込後の apply で対象を確認できず保存 ID が空になった場合、同じ場所に後から作られた同名の Slot や同型の Component は、そのキーの削除候補に入りません。候補にない対象は、チェックポイントを残したまま実物と所有範囲を確認してください。
+
 applyの最終JSONはstdout、進捗はstderrへ分離されます。plan/diffのJSONは常に全変更を `changes` 配列へ分離し、`--changes-only` / `--creates-only` / `--deletes-only` / `--summary` は `operations` の表示量だけを絞ります。`--prune --yes`はstaleな親Slot配下を1回の親削除へ集約します。機械処理できる進捗が必要なら `--ndjson-progress`、表示を抑えるなら `--quiet` を使います。`--timeout` は各ResoniteLink request、`--command-timeout` はcommand全体のdeadlineです。Ctrl+Cやdeadlineで中断した場合はstate fileと完了件数が報告され、同じapplyで再開できます。
 
 ### Generated-content labels

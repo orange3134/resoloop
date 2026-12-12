@@ -188,7 +188,9 @@ ResoniteLinkのoperationはtransactionではありません。失敗時のcontex
 
 checkpoint schema 2はSlotのexact name segmentsを保存します。`resoloop slot inspect 'path:["Root","A/B"," Label "]' --json`のように指定すると名前内の区切り文字や前後空白を保持できます。通常のslash pathは階層の区切りとして解釈します。schema 1のstateは読込可能で次の保存時に移行しますが、失われた曖昧な名前情報は復元しません。宣言のschemaVersionは`"1"`のままです。同名兄弟はkeyが異なってもvalidationで拒否します。Componentのpruneまたは移動に伴う削除、作り直しの旧 Component の削除、`APPLY_LIST_SHRINK_NOT_CONVERGED`の取り消しの削除を始める前に、同じSlotの保存indexを未確認値（`componentIndex: -1`）としてcheckpointします。削除後のSlot再読込に失敗しても、同じセッションで保存IDが残るComponentのindexは修復できます（pruneの削除応答を失った場合は`--prune --yes`で再実行します）。IDが失われた移動中のkeyなどは位置から推測せず停止します。修復前にワールドを再読込した場合も`STABLE_COMPONENT_AMBIGUOUS`で変更前に停止するため、stateと実機の対応を確認してください。
 
-生成コンテンツのcheckpointには `worldSessionId` と、診断用の接続ID `sessionId` が入ります。schema 1・2の `worldSessionId` が欠落または `null` のcheckpointも読み込めます。新旧の空でない `worldSessionId` が一致する場合に、現在のSlotやComponentに対して保存IDを照合します。IDが異なる場合や同一性を確認できない場合は、保存path、型、管理member、identity値、参照先など、保存した照合情報を使います。同じワールドと確認できない状態から非空の `worldSessionId` を保存する際は、再確認できなかったraw IDを空にし、照合情報を残します。現在のワールドセッションIDを取得できない場合は `null` を保存します。UDPが利用できなくても、照合情報で対象が確かめられる通常の操作は続けられます。[セッション探索](DISCOVERY.md)を参照してください。
+生成コンテンツのcheckpointには `worldSessionId` と、診断用の接続ID `sessionId` が入ります。schema 1・2の `worldSessionId` が欠落または `null` のcheckpointも読み込めます。新旧の空でない `worldSessionId` が一致する場合に、現在のSlotやComponentに対して保存IDを照合します。IDが異なる場合や同一性を確認できない場合は、保存path、型、管理member、identity値、参照先など、保存した照合情報を使います。同じワールドと確認できない場合は、次の保存時に再確認できなかった ID を空にし、照合情報を残します。現在のワールドセッションIDを取得できない場合は `null` を保存します。UDPが利用できなくても、照合情報で対象が確かめられる通常の操作は続けられます。[セッション探索](DISCOVERY.md)を参照してください。
+
+宣言から外れた Slot や Component の保存 ID が空なら、そのキーを `diff` の削除候補から外し、`apply --prune --yes` でも削除しません。保存 ID が空の Slot 上の Component も個別削除しません。もう一度ワールドを開き直しても、空の ID をパスや型だけで別の対象に結び直して削除することはありません。親 Slot の削除は配下全体に及ぶため、削除前に親の所有範囲と現在の子を確認してください。
 
 同じ表示名でも新keyは新roleとして作成し、旧roleのprune対象とは別IDにします。live/stale keyの同一Slot所有は`APPLY_SLOT_OWNERSHIP_CONFLICT`で変更前に停止します。Component/Slotのライフサイクル変更後はsymbolic referenceを読み戻して1回修復し、なお保持されない場合は`APPLY_REFERENCE_NOT_RETAINED`を返します。旧driverがtargetを占有する場合は明示pruneの計画を確認してください。自動でpruneを有効化することはありません。
 

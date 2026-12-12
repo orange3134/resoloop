@@ -190,6 +190,74 @@ public sealed partial class ApplyWorkflowTests
         Assert.Equal(0, client.Writes);
     }
 
+    [Theory]
+    [InlineData("same-world")]
+    [InlineData("another-reload")]
+    [InlineData("no-discovery")]
+    [InlineData("verified-originals")]
+    public async Task PruneAfterReloadOnlyDeletesPreviouslyConfirmedTargets(string scenario)
+    {
+        const string original = """
+            {"schemaVersion":"1","ownership":{"key":"prune-after-reload"},
+             "slot":{"key":"root","name":"Managed","parent":"Root"},
+             "components":[{"key":"old-component","type":"Test.Source"}],
+             "children":[{"slot":{"key":"old-slot","name":"Shelf"}}]}
+            """;
+        var full = ReloadDocument("prune-full", original);
+        var trimmed = ReloadDocument("prune-trimmed", """
+            {"schemaVersion":"1","ownership":{"key":"prune-after-reload"},
+             "slot":{"key":"root","name":"Managed","parent":"Root"}}
+            """);
+        var client = new FakeResoniteClient(full);
+        var service = new WorldService(client);
+        var state = Path.Combine(_root, "prune-after-reload.state.json");
+        await service.ApplyAsync(full, new ApplyOptions(state));
+        client.ReloadWorld("reopened");
+        if (scenario == "no-discovery") client.WorldSessionId = null;
+        var root = Assert.Single(client.Root.Children);
+        var keepOriginals = scenario == "verified-originals";
+        if (!keepOriginals)
+        {
+            await client.DeleteSlotAsync(Assert.Single(root.Children).Id);
+            await client.RemoveComponentAsync(Assert.Single(root.Components).Id);
+        }
+
+        // Record what was actually found in the reopened world before unrelated content appears.
+        await service.ApplyAsync(trimmed, new ApplyOptions(state));
+        if (!keepOriginals)
+        {
+            if (scenario == "another-reload") client.ReloadWorld("third-world");
+            root = Assert.Single(client.Root.Children);
+            await client.CreateSlotAsync(new SlotCreateRequest(root.Id, "Shelf"));
+            client.PrependComponent(root, "Test.Source", new Dictionary<string, string>());
+        }
+        var child = Assert.Single(root.Children);
+        var component = Assert.Single(root.Components);
+        client.ResetWriteCounts();
+        var checkpoint = File.ReadAllText(state);
+        var plan = await service.PlanApplyAsync(trimmed, new ApplyOptions(state));
+        Assert.Equal(checkpoint, File.ReadAllText(state));
+        var result = await service.ApplyAsync(trimmed, new ApplyOptions(state, Prune: true, ConfirmDeletes: true));
+
+        if (keepOriginals)
+        {
+            Assert.Equal(2, plan.Deletes);
+            Assert.Equal(1, result.SlotsDeleted);
+            Assert.Equal(1, result.ComponentsDeleted);
+            Assert.Empty(root.Children);
+            Assert.Empty(root.Components);
+        }
+        else
+        {
+            Assert.Equal(0, plan.Deletes);
+            Assert.Equal(0, result.SlotsDeleted);
+            Assert.Equal(0, result.ComponentsDeleted);
+            Assert.Same(child, Assert.Single(root.Children));
+            Assert.Same(component, Assert.Single(root.Components));
+            Assert.Equal(0, client.Writes);
+        }
+    }
+
     [Fact]
     public async Task WorldSessionPruneKeepsUnresolvedBindingsOutOfInterruptedIndexRecovery()
     {
