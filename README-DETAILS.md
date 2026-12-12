@@ -381,6 +381,8 @@ Flux-SDK 1.11 は宣言名に `.pg` を付けたスロットを作成します�
 
 同じパス、サイズ、記録時刻を持つ差し替えや、SDK が設定ディレクトリ外から読み込む DLL は、この指紋で検知できないことがあります。再生成するには `resoloop flux node search QUERY --library-path DIR --refresh` を使います。SDK が自動探索した DLL のパスと一覧は取得できないため、自動探索時と指紋を確定できないときは毎回生成し、永続キャッシュのパスは表示しません。
 
+`doctor` の `flux-node-comparison` は任意の警告項目です。接続先の Resonite 版は `resonite-connection` に表示し、ローカルの項目には設定した DLL パス、読める `Build.version`、代表 DLL の属性を表示します。DLL と版ファイルは別々にコピーできるため、表示された値から DLL の新旧や互換性は判定できません。同じ範囲の完全なノード一覧を接続先から取得できると確認できていないため、比較結果は理由付きの未判定になります。
+
 弾、標的、エフェクトなど多数の同型オブジェクトは、各templateへ完全なFlux graphを複製せず、template側を不可避なDriverやadapterだけに留めます。instance stateは`Projectile/Active`のような型付き・名前空間付きDynamicVariableへ置き、上限付きpoolを1つのcontroller moduleから走査、確保、更新、完全reset、再利用します。これによりpool数を増やしてもProtoFlux module数とdeploy costが比例増加しません。[PooledProjectiles.pg](examples/flux/PooledProjectiles.pg)と[manifest](examples/flux/pooled-projectiles.flux.json)が最小例です。
 
 `flux deploy-manifest`の再実行では、source/依存hashと各binding名・方向・実際の接続先を確認し、一致すればワールド再読込後もmoduleを保持します。IDが同じでも配線を観測し、入れ替わった接続や曖昧な構造をno-opにはしません。`moduleSlotIdBefore` / `moduleSlotIdAfter`と各moduleの`reason`で結果を確認してください。0.2.0のbinding付きstateからは一度再deployが必要です。検証不能な構造も再deployになるため、保持したいruntime stateがある場合は退避してから実行します。[判定と互換性の詳細](docs/DECLARATIVE.md)を参照してください。

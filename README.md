@@ -92,6 +92,8 @@ Install one with `resoloop plugin install SOURCE`, list the installed plugins wi
 
 Use `resoloop doctor --project DIR` to check a project's connection settings and plugin tools. If `resoloop help` has no `plugin install` entry, build ResoLoop from source.
 
+For Flux DLL diagnostics and catalog refresh, see [Flux managed data and catalog](README-DETAILS.md#flux-managed-data-and-catalog).
+
 See the [plugin guide](https://github.com/orange3134/resoloop/blob/main/docs/PLUGINS.md) and the [minimal example](https://github.com/orange3134/resoloop/tree/main/examples/plugins/hello).
 
 ## Learn more

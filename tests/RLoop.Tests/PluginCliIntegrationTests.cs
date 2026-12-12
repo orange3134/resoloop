@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -79,7 +80,12 @@ public sealed class PluginCliIntegrationTests(CommandProbeFixture probe) : IDisp
         var selected = CreateProject("selected");
         var caller = CreateProject("caller");
         var marker = Path.Combine(selected, ".resoloop.json");
-        File.WriteAllText(marker, """{"resoniteLogPath":"selected.log"}""");
+        File.WriteAllText(marker, """{"resoniteLogPath":"selected.log","resoniteManagedDataPath":"managed"}""");
+        var library = Directory.CreateDirectory(Path.Combine(selected, "managed")).FullName;
+        var dll = Path.Combine(library, "FrooxEngine.dll");
+        File.WriteAllText(dll, "copy");
+        var buildVersion = new Version(2026, 11, 30, 1384).ToString();
+        File.WriteAllText(Path.Combine(library, "Build.version"), buildVersion + "\n");
         var log = Path.Combine(selected, "selected.log");
         File.WriteAllText(log, "");
         File.WriteAllText(Path.Combine(caller, ".resoloop.json"), "invalid caller config");
@@ -95,6 +101,16 @@ public sealed class PluginCliIntegrationTests(CommandProbeFixture probe) : IDisp
         var checks = report.GetProperty("checks").EnumerateArray().ToDictionary(c => c.GetProperty("name").GetString()!);
         Assert.Equal("pass", checks["resonite-log"].GetProperty("status").GetString());
         Assert.Equal(log, checks["resonite-log"].GetProperty("message").GetString());
+        Assert.False(report.GetProperty("ready").GetBoolean());
+        var comparison = checks["flux-node-comparison"];
+        Assert.Equal("warning", comparison.GetProperty("status").GetString());
+        Assert.False(comparison.GetProperty("required").GetBoolean());
+        var message = comparison.GetProperty("message").GetString()!;
+        Assert.Contains("not connected", message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(library, message);
+        Assert.Contains(buildVersion, message);
+        Assert.Contains(new FileInfo(dll).Length.ToString(CultureInfo.InvariantCulture) + " bytes", message);
+        Assert.Contains(File.GetLastWriteTimeUtc(dll).ToString("O", CultureInfo.InvariantCulture), message);
         Assert.Contains("plugin:integ-plugin:missing", checks.Keys);
 
         var missing = await Run(caller, "doctor", "--project", Path.Combine(selected, "missing"), "--json");
@@ -103,6 +119,50 @@ public sealed class PluginCliIntegrationTests(CommandProbeFixture probe) : IDisp
         var missingReport = missingJson.RootElement.GetProperty("data");
         Assert.False(missingReport.GetProperty("ready").GetBoolean());
         Assert.Contains("PLUGIN_PROJECT_NOT_FOUND", missingReport.GetProperty("checks")[0].GetProperty("message").GetString());
+    }
+
+    [Theory]
+    [InlineData("unset")]
+    [InlineData("invalid-path")]
+    [InlineData("missing")]
+    [InlineData("directory")]
+    [InlineData("invalid-version")]
+    [InlineData("oversized")]
+    public async Task DoctorStillReportsAnUnknownComparisonWhenLocalEvidenceIsUnavailable(string scenario)
+    {
+        var project = CreateProject("unknown evidence");
+        var library = Directory.CreateDirectory(Path.Combine(project, "managed")).FullName;
+        if (scenario != "unset")
+            File.WriteAllText(Path.Combine(project, ".resoloop.json"), JsonSerializer.Serialize(new
+            {
+                resoniteManagedDataPath = scenario == "invalid-path" ? library + '\0' : library
+            }));
+        var sidecar = Path.Combine(library, "Build.version");
+        if (scenario == "directory") Directory.CreateDirectory(sidecar);
+        if (scenario == "invalid-version") File.WriteAllText(sidecar, "text supplied by a foreign file");
+        if (scenario == "oversized") File.WriteAllText(sidecar, new string(' ', 128) + "2026.11.30.1384");
+
+        var run = await Run(project, "doctor", "--project", project, "--json", "--url", "ws://127.0.0.1:1",
+            "--flux-executable", "resoloop-absent-flux");
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        using var json = JsonDocument.Parse(run.Stdout);
+        var report = json.RootElement.GetProperty("data");
+        Assert.False(report.GetProperty("ready").GetBoolean());
+        var comparison = Assert.Single(report.GetProperty("checks").EnumerateArray(),
+            check => check.GetProperty("name").GetString() == "flux-node-comparison");
+        Assert.False(comparison.GetProperty("required").GetBoolean());
+        var message = comparison.GetProperty("message").GetString()!;
+        Assert.Contains("undetermined", message, StringComparison.OrdinalIgnoreCase);
+        if (scenario == "unset")
+            Assert.Contains("not explicitly configured", message, StringComparison.OrdinalIgnoreCase);
+        else if (scenario == "invalid-path")
+            Assert.Contains("invalid", message, StringComparison.OrdinalIgnoreCase);
+        else
+        {
+            Assert.Contains(library, message);
+            Assert.Contains("Build.version unavailable", message);
+            Assert.DoesNotContain("2026.11.30.1384", message);
+        }
     }
 
     // S: an unknown name must stop before any ResoniteLink connection attempt, also when an option comes first;
@@ -176,6 +236,7 @@ public sealed class PluginCliIntegrationTests(CommandProbeFixture probe) : IDisp
         start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "resoloop.dll"));
         foreach (var arg in args) start.ArgumentList.Add(arg);
         start.Environment.Remove("RESONITE_LINK_URL");
+        start.Environment.Remove("RESONITE_MANAGED_DATA_PATH");
         foreach (var (key, value) in environment) start.Environment[key] = value;
         using var process = Process.Start(start)!;
         process.StandardInput.Close();
