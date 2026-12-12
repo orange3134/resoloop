@@ -13,7 +13,7 @@ public sealed partial class ApplyWorkflowTests
     public async Task StableInterruptedRecreatesStopAfterReloadInsteadOfResolvingAnotherKey(string selector)
     {
         var (client, service, state) = await InterruptStableRecreatesAsync("stable-recreate-reload");
-        client.ReloadWorld("session-after-two-recreates");
+        client.ReloadWorld(client.SessionId);
         var slot = AllSlots(client.Root).Single(candidate => candidate.Name == "Rubble01");
         var saved = JsonNode.Parse(File.ReadAllText(state))!;
         Assert.Equal(slot.Components[^1].Id,
@@ -23,7 +23,7 @@ public sealed partial class ApplyWorkflowTests
         ResolvedWorldReference? resolved = null;
 
         var exception = await Record.ExceptionAsync(async () =>
-            resolved = await service.ResolveStableReferenceAsync(state, selector, client.SessionId));
+            resolved = await service.ResolveStableReferenceAsync(state, selector));
 
         Assert.True(exception is RLoopException,
             $"Expected STABLE_COMPONENT_AMBIGUOUS; resolved {resolved?.Id ?? "<none>"} (r2 replacement: {slot.Components[^1].Id}).");
@@ -71,11 +71,12 @@ public sealed partial class ApplyWorkflowTests
         saved["components"]!["r1"]!["componentIndex"] = savedIndex;
         File.WriteAllText(state, saved.ToJsonString());
         var replacement = StateId(state, "r1");
+        client.SessionId = "new-connection";
         var checkpoint = File.ReadAllText(state);
 
-        Assert.Equal(replacement, (await service.ResolveStableReferenceAsync(state, "$component:r1", client.SessionId)).Id);
+        Assert.Equal(replacement, (await service.ResolveStableReferenceAsync(state, "$component:r1")).Id);
         Assert.Equal(replacement, await service.ResolveComponentSelectorAsync("$component:r1", state));
-        Assert.Equal(replacement + ":Materials", (await service.ResolveStableReferenceAsync(state, "$member:r1.Materials", client.SessionId)).Id);
+        Assert.Equal(replacement + ":Materials", (await service.ResolveStableReferenceAsync(state, "$member:r1.Materials")).Id);
         Assert.Equal(replacement, await service.ResolveComponentSelectorAsync(replacement));
         Assert.Equal(0, client.Writes);
         Assert.Equal(checkpoint, File.ReadAllText(state));
@@ -100,11 +101,10 @@ public sealed partial class ApplyWorkflowTests
             record.Remove("supersededId");
             record["componentIndex"] = -1;
         }
-        string? currentSession = client.SessionId;
         switch (uncertainty)
         {
-            case "unknown-session": currentSession = null; break;
-            case "missing-session": saved["sessionId"] = null; currentSession = null; break;
+            case "unknown-session": client.WorldSessionId = null; break;
+            case "missing-session": saved.AsObject().Remove("worldSessionId"); break;
             case "empty-id": record["id"] = ""; break;
             case "lost-id":
                 await client.RemoveComponentAsync(record["id"]!.GetValue<string>());
@@ -116,11 +116,11 @@ public sealed partial class ApplyWorkflowTests
         var before = JsonSerializer.Serialize(RubbleRenderers(client));
 
         var error = await Assert.ThrowsAsync<RLoopException>(() =>
-            service.ResolveStableReferenceAsync(state, "$component:r1", currentSession));
+            service.ResolveStableReferenceAsync(state, "$component:r1"));
 
         AssertStableRecoveryStop(error, "$component:r1", state, "r1");
         var memberError = await Assert.ThrowsAsync<RLoopException>(() =>
-            service.ResolveStableReferenceAsync(state, "$member:r1.Materials", currentSession));
+            service.ResolveStableReferenceAsync(state, "$member:r1.Materials"));
         AssertStableRecoveryStop(memberError, "$member:r1.Materials", state, "r1");
         Assert.Equal(0, client.Writes);
         Assert.Equal(checkpoint, File.ReadAllText(state));
@@ -135,9 +135,9 @@ public sealed partial class ApplyWorkflowTests
         var (client, service, state) = await ApplyStableUnverifiedIndexAsync("stable-index-current", multipleCandidates);
         var id = StateId(state, "target");
 
-        Assert.Equal(id, (await service.ResolveStableReferenceAsync(state, "$component:target", client.SessionId)).Id);
+        Assert.Equal(id, (await service.ResolveStableReferenceAsync(state, "$component:target")).Id);
         Assert.Equal(id, await service.ResolveComponentSelectorAsync("$component:target", state));
-        Assert.Equal(id + ":Enabled", (await service.ResolveStableReferenceAsync(state, "$member:target.Enabled", client.SessionId)).Id);
+        Assert.Equal(id + ":Enabled", (await service.ResolveStableReferenceAsync(state, "$member:target.Enabled")).Id);
         Assert.Equal(0, client.Writes);
     }
 
@@ -151,7 +151,7 @@ public sealed partial class ApplyWorkflowTests
         var checkpoint = File.ReadAllText(state);
 
         var error = await Assert.ThrowsAsync<RLoopException>(() =>
-            service.ResolveStableReferenceAsync(state, "$component:target", client.SessionId));
+            service.ResolveStableReferenceAsync(state, "$component:target"));
 
         AssertStableRecoveryStop(error, "$component:target", state, "target");
         var selectorError = await Assert.ThrowsAsync<RLoopException>(() =>

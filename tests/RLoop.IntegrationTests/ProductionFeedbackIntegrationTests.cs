@@ -52,7 +52,7 @@ public sealed class ProductionFeedbackIntegrationTests
             var driven = Assert.Single(observed.Children);
             var spinner = observed.Components.Single(c => c.Type.EndsWith(".Spinner"));
             Assert.Equal(driven.Members!["Rotation"].Id, spinner.Members!["_target"].TargetId);
-            var resolved = await world.ResolveStableReferenceAsync(Path.Combine(directory, "state.json"), "$slot-member:driven.Rotation", "new-connection", token);
+            var resolved = await world.ResolveStableReferenceAsync(options.StateFile!, "$slot-member:driven.Rotation", cancellationToken: token);
             Assert.Equal(driven.Members["Rotation"].Id, resolved.Id);
             var texture = observed.Components.Single(c => c.Type.EndsWith(".StaticTexture2D"));
             Assert.Equal("Linear", texture.Members!["PreferredProfile"].Value!.GetValue<string>());

@@ -155,13 +155,61 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
     }
 
     public Task<ResolvedWorldReference> ResolveStableReferenceAsync(string stateFile, string selector,
-        string? currentConnectionId, CancellationToken cancellationToken = default) =>
-        ResolveStableReferenceCoreAsync(stateFile, selector, currentConnectionId, new HashSet<string>(StringComparer.Ordinal), cancellationToken);
+        string? currentConnectionId = null, CancellationToken cancellationToken = default) =>
+        ResolveStableReferenceCoreAsync(stateFile, selector, CreateStableReferenceLookup(cancellationToken, currentConnectionId),
+            new HashSet<string>(StringComparer.Ordinal), cancellationToken);
+
+    public async Task<IReadOnlyDictionary<string, ResolvedWorldReference>> ResolveStableReferencesAsync(
+        string stateFile, IReadOnlyList<string> selectors, CancellationToken cancellationToken = default)
+    {
+        var lookup = CreateStableReferenceLookup(cancellationToken);
+        var references = new Dictionary<string, ResolvedWorldReference>(StringComparer.Ordinal);
+        foreach (var selector in selectors.Distinct(StringComparer.Ordinal))
+            references.Add(selector, await ResolveStableReferenceCoreAsync(stateFile, selector, lookup,
+                new HashSet<string>(StringComparer.Ordinal), cancellationToken));
+        return references;
+    }
+
+    private StableReferenceLookup CreateStableReferenceLookup(CancellationToken cancellationToken, string? connectionId = null) =>
+        new(new Lazy<Task<string?>>(() => GetGeneratedWorldSessionIdAsync(cancellationToken)), connectionId);
+
+    private sealed record StableReferenceLookup(Lazy<Task<string?>> WorldSessionId, string? ConnectionId)
+    {
+        public Task<string?> GetWorldSessionIdAsync(string? saved) =>
+            string.IsNullOrWhiteSpace(saved) ? Task.FromResult<string?>(null) : WorldSessionId.Value;
+    }
+
+    private enum WorldSessionRelationship { Unknown, Same, Different }
+
+    private static WorldSessionRelationship CompareWorldSessions(string? saved, string? current)
+    {
+        if (string.IsNullOrWhiteSpace(saved) || string.IsNullOrWhiteSpace(current))
+            return WorldSessionRelationship.Unknown;
+        return string.Equals(saved, current, StringComparison.Ordinal)
+            ? WorldSessionRelationship.Same : WorldSessionRelationship.Different;
+    }
+
+    private async Task<string?> GetGeneratedWorldSessionIdAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        string? id;
+        try
+        {
+            id = await client.GetWorldSessionIdAsync(cancellationToken);
+        }
+        catch (RLoopException error) when (error.Code == "RESONITE_DISCOVERY_UNAVAILABLE")
+        {
+            id = null;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return string.IsNullOrWhiteSpace(id) ? null : id;
+    }
 
     private async Task<ResolvedWorldReference> ResolveStableReferenceCoreAsync(string stateFile, string selector,
-        string? currentConnectionId, HashSet<string> resolvingComponents, CancellationToken cancellationToken,
+        StableReferenceLookup lookup, HashSet<string> resolvingComponents, CancellationToken cancellationToken,
         Dictionary<string, ComponentInfo>? observedComponents = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         async Task<ComponentInfo> ReadComponent(string id)
         {
             if (observedComponents is not null && observedComponents.TryGetValue(id, out var observed)) return observed;
@@ -173,7 +221,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         if (syntax.Kind == "slot-member")
         {
             var target = await ResolveStableReferenceCoreAsync(stateFile, "$slot:" + syntax.Key,
-                currentConnectionId, resolvingComponents, cancellationToken, observedComponents);
+                lookup, resolvingComponents, cancellationToken, observedComponents);
             var slot = await client.GetSlotAsync(target.Id, 0, false, cancellationToken);
             var member = RequireSlotMember(slot, syntax.MemberName!, selector);
             return new ResolvedWorldReference(selector, member.Id!, "member", member.Type ?? member.TargetType, target.Path);
@@ -182,7 +230,9 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         {
             var stable = StableReferenceResolver.ResolveSlot(stateFile, selector);
             string id;
-            if (stable.SessionId == currentConnectionId && !string.IsNullOrWhiteSpace(stable.Id))
+            var worldSessionId = await lookup.GetWorldSessionIdAsync(stable.WorldSessionId);
+            if (CompareWorldSessions(stable.WorldSessionId, worldSessionId) == WorldSessionRelationship.Same &&
+                !string.IsNullOrWhiteSpace(stable.Id))
             {
                 try { id = (await client.GetSlotAsync(stable.Id, 0, false, cancellationToken)).Id; }
                 catch (RLoopException ex) when (ex.Code is "SLOT_NOT_FOUND" or "RESONITE_OPERATION_FAILED")
@@ -206,7 +256,10 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         var memberName = syntax.MemberName;
 
         var stableComponent = StableReferenceResolver.ResolveComponent(stateFile, componentSelector);
-        var requiresVerifiedId = !string.IsNullOrEmpty(stableComponent.SupersededId) || stableComponent.ComponentIndex == -1;
+        var currentWorldSessionId = await lookup.GetWorldSessionIdAsync(stableComponent.WorldSessionId);
+        var sameSession = CompareWorldSessions(stableComponent.WorldSessionId, currentWorldSessionId) == WorldSessionRelationship.Same;
+        var requiresVerifiedId = !string.IsNullOrEmpty(stableComponent.SupersededId) || stableComponent.ComponentIndex == -1 ||
+            stableComponent.PendingCreate;
         RLoopException UnverifiedSavedComponent(string reason) => new("STABLE_COMPONENT_AMBIGUOUS",
             $"Stable component '{stableComponent.Key}' is in an interrupted recreate or has an unverified index, and its saved ID cannot be confirmed in the current session. No mutations were performed.",
             ExitCodes.ValidationFailed, new Dictionary<string, object?>
@@ -214,9 +267,10 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                 ["selector"] = selector, ["stateFile"] = Path.GetFullPath(stateFile), ["componentKey"] = stableComponent.Key,
                 ["reason"] = reason, ["savedId"] = stableComponent.Id, ["supersededId"] = stableComponent.SupersededId,
                 ["componentIndex"] = stableComponent.ComponentIndex, ["savedSessionId"] = stableComponent.SessionId,
-                ["currentSessionId"] = currentConnectionId
+                ["currentSessionId"] = lookup.ConnectionId, ["savedWorldSessionId"] = stableComponent.WorldSessionId,
+                ["currentWorldSessionId"] = currentWorldSessionId
             }, ["Preserve the existing state file and inspect the exact Components and their ownership. Recover the interrupted recreate or confirm the unverified indexes before using stable selectors; do not infer ownership by type, position, or ordinal, and do not discard the state."]);
-        if (requiresVerifiedId && (string.IsNullOrWhiteSpace(currentConnectionId) || stableComponent.SessionId != currentConnectionId))
+        if (requiresVerifiedId && !sameSession)
             throw UnverifiedSavedComponent("session-unverified");
         if (requiresVerifiedId && string.IsNullOrWhiteSpace(stableComponent.Id))
             throw UnverifiedSavedComponent("saved-id-empty");
@@ -224,12 +278,12 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         try
         {
             ComponentInfo? component = null;
-            if (stableComponent.SessionId == currentConnectionId && !string.IsNullOrWhiteSpace(stableComponent.Id))
+            if (sameSession && !string.IsNullOrWhiteSpace(stableComponent.Id))
             {
                 if (requiresVerifiedId)
                 {
                     var slotId = (await ResolveStableReferenceCoreAsync(stateFile, "$slot:" + stableComponent.SlotKey,
-                        currentConnectionId, resolvingComponents, cancellationToken, observedComponents)).Id;
+                        lookup, resolvingComponents, cancellationToken, observedComponents)).Id;
                     var slot = await client.GetSlotAsync(slotId, 0, false, cancellationToken);
                     if (!slot.Components.Any(candidate => candidate.Id == stableComponent.Id &&
                             TypeNamesEquivalent(candidate.Type, stableComponent.Type)))
@@ -243,7 +297,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                 if (requiresVerifiedId) throw UnverifiedSavedComponent("saved-id-not-found");
                 var stableSlot = StableReferenceResolver.ResolveSlot(stateFile, "$slot:" + stableComponent.SlotKey);
                 var slotId = (await ResolveStableReferenceCoreAsync(stateFile, "$slot:" + stableComponent.SlotKey,
-                    currentConnectionId, resolvingComponents, cancellationToken, observedComponents)).Id;
+                    lookup, resolvingComponents, cancellationToken, observedComponents)).Id;
                 var slot = await client.GetSlotAsync(slotId, 0, true, cancellationToken);
                 Dictionary<string, string>? referenceTargets = null;
                 if (firstVisit && stableComponent.ReferenceSelectors is { Count: > 0 })
@@ -253,7 +307,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                     {
                         var targetSyntax = StableSelectorSyntax.Parse(reference.Value);
                         if (targetSyntax.Kind is not ("slot" or "slot-member") && resolvingComponents.Contains(targetSyntax.Key)) continue;
-                        var target = await ResolveStableReferenceCoreAsync(stateFile, reference.Value, currentConnectionId,
+                        var target = await ResolveStableReferenceCoreAsync(stateFile, reference.Value, lookup,
                             resolvingComponents, cancellationToken, observedComponents);
                         referenceTargets[reference.Key] = target.Id;
                     }
@@ -300,32 +354,57 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         CancellationToken cancellationToken)
     {
         var state = ApplyStateStore.Load(Path.GetFullPath(stateFile), stable.OwnershipKey);
-        var evidence = state.Components.Values.Where(component => component.SlotKey == stable.Key).ToArray();
+        var evidence = RelocatableSlotEvidence(state, stable.Key);
         if (evidence.Length == 0)
             throw new RLoopException("STABLE_RELOCATABLE_EVIDENCE_MISSING",
                 $"Runtime-relocatable Slot '{stable.Key}' has no managed Component evidence for a safe world-wide search.",
                 ExitCodes.ValidationFailed, suggestions:
                 ["Declare at least one keyed Component on the runtimeRelocatable Slot and apply it before moving the item."]);
-        var name = (stable.PathSegments ?? SlotPaths.LegacySegments(stable.Path)).LastOrDefault() ?? string.Empty;
-        var world = AddPaths(await client.GetSlotAsync("Root", 64, true, cancellationToken), "Root");
+        var world = await client.GetSlotAsync("Root", 64, true, cancellationToken);
+        var segments = stable.PathSegments ?? SlotPaths.LegacySegments(stable.Path);
+        return FindRelocatableSlot(world, stable.Key, stable.Path, segments, evidence)
+            ?? throw RelocatableSlotNotFound(stable.Key, stable.Path, segments);
+    }
+
+    private static RLoopException RelocatableSlotNotFound(string key, string path, IReadOnlyList<string> segments) =>
+        new("STABLE_RELOCATABLE_SLOT_NOT_FOUND",
+            $"Runtime-relocatable Slot '{key}' could not be uniquely re-resolved from its saved evidence.",
+            ExitCodes.NotFound, new Dictionary<string, object?> { ["savedPath"] = path, ["name"] = segments.LastOrDefault() },
+            ["Preserve the state and inspect the Slot and its managed Components before applying again. If the checkpoint records the still-running world session, restore discovery to verify the saved IDs."]);
+
+    private static ApplyStateComponent[] RelocatableSlotEvidence(ApplyState state, string slotKey) =>
+        state.Components.Values.Where(component => component.SlotKey == slotKey && !component.PendingCreate).ToArray();
+
+    private static bool HasSlotNamed(SlotInfo world, string name)
+    {
+        var found = false;
+        Visit(world, "Root", slot => found |= slot.Id != "Root" && !slot.IsReferenceOnly && slot.Name.Equals(name, StringComparison.Ordinal));
+        return found;
+    }
+
+    private static SlotInfo? FindRelocatableSlot(SlotInfo world, string key, string path, IReadOnlyList<string> segments,
+        IReadOnlyList<ApplyStateComponent> evidence)
+    {
+        var name = segments.LastOrDefault() ?? string.Empty;
         var candidates = new List<SlotInfo>();
         Visit(world, "Root", slot =>
         {
-            if (slot.IsReferenceOnly || !slot.Name.Equals(name, StringComparison.Ordinal)) return;
-            if (evidence.All(component => StableComponentCandidates(slot.Components, component.Type,
-                    component.ComponentIndex, component.MemberNames, component.IdentityValues).Length == 1))
-                candidates.Add(slot);
+            if (slot.Id == "Root" || slot.IsReferenceOnly || !slot.Name.Equals(name, StringComparison.Ordinal)) return;
+            var matchedIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var component in evidence)
+            {
+                var matches = StableComponentCandidates(slot.Components, component.Type,
+                    component.ComponentIndex, component.MemberNames, component.IdentityValues);
+                if (matches.Length != 1 || !matchedIds.Add(matches[0].Id)) return;
+            }
+            candidates.Add(slot);
         });
-        if (candidates.Count == 1) return candidates[0];
-        if (candidates.Count == 0)
-            throw new RLoopException("STABLE_RELOCATABLE_SLOT_NOT_FOUND",
-                $"Runtime-relocatable Slot '{stable.Key}' could not be uniquely re-resolved outside its saved path.",
-                ExitCodes.NotFound, new Dictionary<string, object?> { ["savedPath"] = stable.Path, ["name"] = name });
+        if (candidates.Count <= 1) return candidates.SingleOrDefault();
         throw new RLoopException("STABLE_RELOCATABLE_SLOT_AMBIGUOUS",
-            $"Runtime-relocatable Slot '{stable.Key}' matches multiple Slots outside its saved path.",
+            $"Runtime-relocatable Slot '{key}' matches multiple Slots.",
             ExitCodes.ValidationFailed, new Dictionary<string, object?>
             {
-                ["savedPath"] = stable.Path,
+                ["savedPath"] = path,
                 ["candidateIds"] = candidates.Select(candidate => candidate.Id).ToArray(),
                 ["candidatePaths"] = candidates.Select(candidate => candidate.Path).ToArray()
             }, ["Add identityFields with immutable values to a managed Component on the relocatable Slot."]);
@@ -413,7 +492,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         using var writer = CheckpointFiles.AcquireWriter(ApplyStateStore.ResolvePath(document, options.StateFile));
         if (client is IResoniteClientDiagnostics diagnostics) diagnostics.ResetMetrics();
         options.Progress?.Invoke(new ApplyProgress("validate", 0, 1, document.SourcePath, "Validating and planning before mutation."));
-        var prepared = await PrepareAsync(document, options, cancellationToken);
+        var prepared = await PrepareAsync(document, options, cancellationToken, checkpoint: true);
         if (options.Prune && !options.ConfirmDeletes)
             throw new RLoopException("CONFIRMATION_REQUIRED", "apply --prune is destructive and requires --yes.", ExitCodes.ValidationFailed,
                 new Dictionary<string, object?> { ["deleteCandidates"] = prepared.Deletions.Count, ["stateFile"] = prepared.StatePath });
@@ -513,7 +592,11 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                     // A new Component may be created even if its response is lost. Its old source's
                     // declarations cannot prove which asset the replacement's fields now contain.
                     prepared.State.Components[component.StableKey] = CreateComponentState(component, string.Empty)
-                        with { AssetFields = new Dictionary<string, JsonElement>() };
+                        with
+                        {
+                            AssetFields = new Dictionary<string, JsonElement>(),
+                            PendingCreate = component.SupersededId is null
+                        };
                     Checkpoint(prepared);
                     var created = await client.AddComponentAsync(component.Node.Id!, component.Spec.Type, initialFields, cancellationToken);
                     component.Id = created.Id;
@@ -683,7 +766,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         }
         catch (OperationCanceledException ex)
         {
-            throw new RLoopException("APPLY_CANCELLED", "Apply was cancelled; completed operations were checkpointed and the same command can resume safely.",
+            throw new RLoopException("APPLY_CANCELLED", "Apply was cancelled. Completed operations were checkpointed. Review the checkpoint before retrying.",
                 ExitCodes.OperationFailed, new Dictionary<string, object?>
                 {
                     ["stateFile"] = prepared.StatePath,
@@ -996,7 +1079,8 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
 
     private static string SymbolKey(string value) => value[(value.IndexOf(':') + 1)..].Split('.')[0];
 
-    private async Task<PreparedApply> PrepareAsync(ApplyDocument document, ApplyOptions options, CancellationToken cancellationToken)
+    private async Task<PreparedApply> PrepareAsync(ApplyDocument document, ApplyOptions options,
+        CancellationToken cancellationToken, bool checkpoint = false)
     {
         if (document.Origin is not null || document.Existing is not null)
             throw new RLoopException("IMPORT_COMMAND_UNSUPPORTED", "Existing imports support validate, diff and apply of explicit fields; generated-content test/probe workflows are not supported.", ExitCodes.ValidationFailed);
@@ -1006,8 +1090,10 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         var statePath = ApplyStateStore.ResolvePath(document, options.StateFile);
         var state = ApplyStateStore.Load(statePath, document.Ownership!.Key);
         var session = await client.GetSessionInfoAsync(cancellationToken);
-        var sameSession = !string.IsNullOrWhiteSpace(session.UniqueSessionId) && session.UniqueSessionId == state.SessionId;
-        state.SessionId = session.UniqueSessionId;
+        var worldSessionId = checkpoint || !string.IsNullOrWhiteSpace(state.WorldSessionId)
+            ? await GetGeneratedWorldSessionIdAsync(cancellationToken) : null;
+        var relationship = CompareWorldSessions(state.WorldSessionId, worldSessionId);
+        var sameSession = relationship == WorldSessionRelationship.Same;
         var migrations = ApplyStateMigrations(document, state);
         var savedSlotIds = state.Slots.ToDictionary(pair => pair.Key, pair => pair.Value.Id, StringComparer.Ordinal);
         var parentSelector = string.IsNullOrWhiteSpace(document.Slot!.Parent) ? "Root" : document.Slot.Parent;
@@ -1016,24 +1102,48 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         var parent = await client.GetSlotAsync(parentId, Math.Clamp(Math.Max(MaxDepth(document.Children) + 1, stateDepth), 0, 64), true, cancellationToken);
         var parentPath = await ObserveAbsolutePathAsync(parent, cancellationToken);
         var parentSegments = await ObserveAbsoluteSegmentsAsync(parent, cancellationToken);
-        var snapshots = new List<(SlotInfo Slot, string Path)> { (parent, parentPath) };
-        var rootKey = document.Slot!.Key!;
-        if (state.Slots.TryGetValue(rootKey, out var rootState) && !IsDirectChild(parent, rootState.Id))
+        var snapshots = new List<SlotSnapshot> { new(parent, parentPath, parentSegments) };
+        var relocatedSlots = new Dictionary<string, SlotInfo>(StringComparer.Ordinal);
+        var relocatableNamesElsewhere = new HashSet<string>(StringComparer.Ordinal);
+        if (!sameSession)
         {
-            if (rootState.RuntimeRelocatable && !sameSession)
+            SlotInfo? world = null;
+            foreach (var (key, saved) in state.Slots.Where(pair => pair.Value.RuntimeRelocatable)
+                         .OrderBy(pair => SavedSegments(pair.Value).Count))
             {
-                var stable = new StableSlotReference(rootKey, rootState.Id, rootState.Path, state.SessionId,
-                    state.OwnershipKey, true, rootState.PathSegments);
-                var relocated = await ResolveRelocatableSlotAsync(statePath, stable, cancellationToken);
-                state.Slots[rootKey] = rootState = rootState with { Id = relocated.Id };
-                AddRootSnapshot(snapshots, parent, relocated, relocated.Path ?? rootState.Path);
+                var evidence = RelocatableSlotEvidence(state, key);
+                if (evidence.Length == 0)
+                {
+                    // Without evidence only the saved path identifies the Slot. An item root missing there may have been
+                    // moved by equipping, so a same-name Slot elsewhere stops its creation; children resume by saved path.
+                    if (key == document.Slot!.Key)
+                    {
+                        world ??= await client.GetSlotAsync("Root", 64, true, cancellationToken);
+                        if (HasSlotNamed(world, SavedSegments(saved).LastOrDefault() ?? string.Empty))
+                            relocatableNamesElsewhere.Add(key);
+                    }
+                    continue;
+                }
+                world ??= await client.GetSlotAsync("Root", 64, true, cancellationToken);
+                var resolved = FindRelocatableSlot(world, key, saved.Path, SavedSegments(saved), evidence);
+                if (resolved is null) continue;
+                relocatedSlots.Add(key, resolved);
+                // Descendants can be resolved by their saved paths relative to this verified Slot.
+                snapshots.Insert(0, new SlotSnapshot(resolved, resolved.Path ?? saved.Path, SavedSegments(saved)));
             }
-            else
+        }
+
+        var rootKey = document.Slot!.Key!;
+        if (state.Slots.TryGetValue(rootKey, out var rootState) && (sameSession || !rootState.RuntimeRelocatable) &&
+            !(sameSession && IsDirectChild(parent, rootState.Id)))
+        {
             try
             {
                 var oldRootId = sameSession && !string.IsNullOrWhiteSpace(rootState.Id)
                     ? rootState.Id : await ResolveSlotIdAsync(SlotPaths.Selector(rootState.Path, rootState.PathSegments), cancellationToken);
-                AddRootSnapshot(snapshots, parent, await client.GetSlotAsync(oldRootId, Math.Clamp(stateDepth, 0, 64), true, cancellationToken), rootState.Path);
+                var root = await client.GetSlotAsync(oldRootId, Math.Clamp(stateDepth, 0, 64), true, cancellationToken);
+                if (!IsDirectChild(parent, root.Id))
+                    snapshots.Insert(0, new SlotSnapshot(root, rootState.Path, SavedSegments(rootState)));
             }
             catch (RLoopException ex) when (ex.Code is "SLOT_NOT_FOUND" or "SLOT_PATH_NOT_FOUND" or "RESONITE_OPERATION_FAILED")
             {
@@ -1041,14 +1151,15 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                 {
                     var stable = new StableSlotReference(rootKey, rootState.Id, rootState.Path, state.SessionId,
                         state.OwnershipKey, true, rootState.PathSegments);
-                    var relocated = await ResolveRelocatableSlotAsync(statePath, stable, cancellationToken);
-                    state.Slots[rootKey] = rootState = rootState with { Id = relocated.Id };
-                    AddRootSnapshot(snapshots, parent, relocated, relocated.Path ?? rootState.Path);
+                    var resolved = await ResolveRelocatableSlotAsync(statePath, stable, cancellationToken);
+                    relocatedSlots.Add(rootKey, resolved);
+                    snapshots.Insert(0, new SlotSnapshot(resolved, resolved.Path ?? rootState.Path, SavedSegments(rootState)));
                 }
             }
         }
-        var prepared = new PreparedApply(document, options, state, statePath, session, parentId, sameSession, snapshots,
-            migrations.Slots, migrations.Components, parentSegments) { SavedSlotIds = savedSlotIds };
+        var prepared = new PreparedApply(document, options, state, statePath, session, parentId, relationship, worldSessionId,
+            snapshots, migrations.Slots, migrations.Components, parentSegments)
+            { SavedSlotIds = savedSlotIds, RelocatedSlots = relocatedSlots, UnverifiedRelocatableNamesElsewhere = relocatableNamesElsewhere };
         var rootSpec = new ApplyNodeSpec(document.Slot, document.Components, document.Children);
         BuildNode(prepared, rootSpec, null, parent, parentPath, true);
         await PrepareRelocationTransformsAsync(prepared, parentPath, cancellationToken);
@@ -1087,7 +1198,11 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         prepared.State.Slots.TryGetValue(stableKey, out var stateSlot);
         var newManagedSlot = stateSlot is null && parentRuntime is not null && prepared.State.Slots.ContainsKey(parentRuntime.StableKey);
         var existing = newManagedSlot ? null : MatchSlot(parentSnapshot, spec.Slot.Name, stateSlot, prepared.SameSession, path);
-        existing ??= FindManagedSlot(prepared, stateSlot);
+        existing ??= FindManagedSlot(prepared, stableKey, stateSlot);
+        if (!prepared.SameSession && stateSlot is { RuntimeRelocatable: true } && existing is null &&
+            (RelocatableSlotEvidence(prepared.State, stableKey).Length > 0 ||
+             prepared.UnverifiedRelocatableNamesElsewhere.Contains(stableKey)))
+            throw RelocatableSlotNotFound(stableKey, stateSlot.Path, SavedSegments(stateSlot));
         if (isRoot && existing is not null && stateSlot is null && !prepared.Options.Adopt)
             throw new RLoopException("APPLY_OWNERSHIP_UNVERIFIED",
                 $"Slot '{path}' already exists but is not bound to ownership '{prepared.Document.Ownership!.Key}'.",
@@ -1135,7 +1250,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                 prepared.State.Components.TryGetValue(stableKey, out var stateComponent);
                 var relocating = stateComponent is not null && stateComponent.SlotKey != node.StableKey;
                 var topologyTargets = stateComponent is null ? null :
-                    ResolveStateTopologyTargets(prepared, stateComponent, new HashSet<string>(StringComparer.Ordinal));
+                    ResolveStateTopologyTargets(prepared, stableKey, stateComponent, new HashSet<string>(StringComparer.Ordinal));
                 // A new key on an already managed Slot is a new object, not an ordinal rename.
                 // Otherwise it can alias a retained key or a stale key scheduled for pruning.
                 var newManagedComponent = stateComponent is null && prepared.State.Slots.ContainsKey(node.StableKey);
@@ -1155,7 +1270,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                     existing = relocating || newManagedComponent ? null :
                         MatchComponent(node.Existing?.Components ?? [], spec.Type, ordinal, stateComponent, prepared.SameSession,
                             topologyTargets, stateComponent is not null &&
-                            prepared.SavedSlotIds.GetValueOrDefault(stateComponent.SlotKey) == node.Existing?.Id);
+                            HasUnchangedSlotId(prepared, stateComponent.SlotKey, node.Existing?.Id));
                 }
                 // Like a move, a recreate needs a saved record: the first adopting apply updates existing content in place.
                 // A resumed recreate whose replaced Component is already gone starts again if the declaration shrank further.
@@ -1189,7 +1304,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                     // stops it with key-not-declared.
                     runtime.RelocationSource = sourceSlot is null || !string.IsNullOrEmpty(stateComponent.SupersededId) ? null :
                         MatchComponent(sourceSlot.Components, spec.Type, ordinal, stateComponent, prepared.SameSession,
-                            topologyTargets, prepared.SavedSlotIds.GetValueOrDefault(stateComponent.SlotKey) == sourceSlot.Id);
+                            topologyTargets, HasUnchangedSlotId(prepared, stateComponent.SlotKey, sourceSlot.Id));
                     if (runtime.RelocationSource?.Id == existing?.Id) runtime.RelocationSource = null;
                     if (runtime.RelocationSource is not null)
                         (runtime.RelocationSourceSlotKey, runtime.RelocationSourceSlotId) = (stateComponent.SlotKey, sourceSlot!.Id);
@@ -1505,16 +1620,25 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
             }
             return false;
         }
-        SlotInfo? ResolveOwned(ApplyStateSlot state) => prepared.SameSession && !string.IsNullOrEmpty(state.Id)
-            ? snapshots.GetValueOrDefault(state.Id) : FindManagedSlot(prepared, state);
+        SlotInfo? ResolveOwned(string key, ApplyStateSlot state)
+        {
+            // An empty ID records an unconfirmed creation or a binding lost on reload.
+            // Neither authorizes pruning a later occupant of this path or its Components.
+            if (string.IsNullOrWhiteSpace(state.Id)) return null;
+            if (prepared.RelocatedSlots.TryGetValue(key, out var relocated)) return relocated;
+            if (prepared.SameSession) return snapshots.GetValueOrDefault(state.Id);
+            // A relocatable Slot is not owned by its saved path: delete it only after its ID or evidence confirms it.
+            return state.RuntimeRelocatable ? null : FindManagedSlot(prepared, key, state);
+        }
 
         var staleSlots = new List<(string Key, ApplyStateSlot State, SlotInfo Slot, string Path)>();
         foreach (var stateSlot in prepared.State.Slots.Where(x => !liveSlotKeys.Contains(x.Key)).ToArray())
         {
-            var slot = ResolveOwned(stateSlot.Value);
+            var slot = ResolveOwned(stateSlot.Key, stateSlot.Value);
             if (slot is null || !IsWithin(slot.Id, rootId, false) || slot.Id == "Root") continue;
             staleSlots.Add((stateSlot.Key, stateSlot.Value, slot, slot.Path ?? stateSlot.Value.Path));
             // Keep the binding: once a checkpoint records this session, a stale ID would hide the Slot from later plans.
+            prepared.ConfirmedSlotKeys.Add(stateSlot.Key);
             if (stateSlot.Value.Id != slot.Id) prepared.State.Slots[stateSlot.Key] = stateSlot.Value with { Id = slot.Id };
         }
         var parentSlotDeletions = staleSlots.OrderBy(x => x.Path.Count(ch => ch == '/'))
@@ -1527,21 +1651,27 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         foreach (var stateComponent in prepared.State.Components.Where(x => !liveComponentKeys.Contains(x.Key) &&
                      !coveredSlotKeys.Contains(x.Value.SlotKey)).ToArray())
         {
-            if (!prepared.State.Slots.TryGetValue(stateComponent.Value.SlotKey, out var stateSlot)) continue;
-            var slot = ResolveOwned(stateSlot);
+            // Keep unresolved keys out of the type/index fallback, even across another reload.
+            if (stateComponent.Value.PendingCreate || string.IsNullOrWhiteSpace(stateComponent.Value.Id) ||
+                !prepared.State.Slots.TryGetValue(stateComponent.Value.SlotKey, out var stateSlot)) continue;
+            var slot = ResolveOwned(stateComponent.Value.SlotKey, stateSlot);
             if (slot is null || !IsWithin(slot.Id, rootId)) continue;
             var component = prepared.SameSession ? slot.Components.FirstOrDefault(x => x.Id == stateComponent.Value.Id) : null;
             if (!prepared.SameSession)
             {
-                var topology = ResolveStateTopologyTargets(prepared, stateComponent.Value, new HashSet<string>(StringComparer.Ordinal));
+                var topology = ResolveStateTopologyTargets(prepared, stateComponent.Key, stateComponent.Value,
+                    new HashSet<string>(StringComparer.Ordinal));
                 component = MatchComponent(slot.Components, stateComponent.Value.Type,
-                    stateComponent.Value.TypeOrdinal, stateComponent.Value, false, topology);
+                    stateComponent.Value.TypeOrdinal, stateComponent.Value, false, topology,
+                    HasUnchangedSlotId(prepared, stateComponent.Value.SlotKey, slot.Id));
             }
             if (component is null) continue;
+            prepared.ConfirmedComponentKeys.Add(stateComponent.Key);
             // Keep the binding and its position, so later plans in this session and SaveSlotIndexesAsync still find it.
             var index = slot.Components.ToList().FindIndex(candidate => candidate.Id == component.Id);
             if (stateComponent.Value.Id != component.Id || stateComponent.Value.ComponentIndex != index)
-                prepared.State.Components[stateComponent.Key] = stateComponent.Value with { Id = component.Id, ComponentIndex = index };
+                prepared.State.Components[stateComponent.Key] = stateComponent.Value with
+                    { Id = component.Id, ComponentIndex = index, PendingCreate = false };
             var deletion = new DeletionRuntime("component", stateComponent.Key, component.Id,
                 slot.Path + "/@" + stateComponent.Key, "stable key is no longer declared inside the owned boundary",
                 SlotKey: stateComponent.Value.SlotKey, SlotId: slot.Id);
@@ -2123,10 +2253,17 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         return candidates.SingleOrDefault();
     }
 
-    private static SlotInfo? FindManagedSlot(PreparedApply prepared, ApplyStateSlot? state)
+    private static IReadOnlyList<string> SavedSegments(ApplyStateSlot state) =>
+        state.PathSegments ?? SlotPaths.LegacySegments(state.Path);
+
+    private static SlotInfo? FindManagedSlot(PreparedApply prepared, string key, ApplyStateSlot? state)
     {
         if (state is null) return null;
-        if ((prepared.SameSession || state.RuntimeRelocatable) && !string.IsNullOrWhiteSpace(state.Id))
+        if (prepared.RelocatedSlots.TryGetValue(key, out var resolved)) return resolved;
+        // Without confirmed managed Components there is no evidence to search for, so use the saved path like any Slot.
+        if (state.RuntimeRelocatable && !prepared.SameSession && RelocatableSlotEvidence(prepared.State, key).Length > 0)
+            return null;
+        if (prepared.SameSession && !string.IsNullOrWhiteSpace(state.Id))
         {
             var byId = prepared.SnapshotSlots.Where(slot => slot.Id == state.Id).ToArray();
             if (byId.Length == 1) return byId[0];
@@ -2143,7 +2280,11 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
     }
 
     private static SlotInfo? FindStateSlot(PreparedApply prepared, string slotKey) =>
-        prepared.State.Slots.TryGetValue(slotKey, out var stateSlot) ? FindManagedSlot(prepared, stateSlot) : null;
+        prepared.State.Slots.TryGetValue(slotKey, out var stateSlot) ? FindManagedSlot(prepared, slotKey, stateSlot) : null;
+
+    private static bool HasUnchangedSlotId(PreparedApply prepared, string key, string? observedId) =>
+        prepared.Relationship != WorldSessionRelationship.Different && !string.IsNullOrWhiteSpace(observedId) &&
+        prepared.SavedSlotIds.GetValueOrDefault(key) == observedId;
 
     private static ComponentSummary? MatchComponent(IReadOnlyList<ComponentSummary> components, string type, int ordinal,
         ApplyStateComponent? state, bool sameSession, IReadOnlyDictionary<string, string>? referenceTargets = null,
@@ -2154,26 +2295,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
             var byId = components.SingleOrDefault(x => x.Id == state.Id);
             if (byId is not null) return byId;
         }
-        if (state is not null && (sameSession || sameSlotId) &&
-            !components.Any(candidate => candidate.Id == state.Id))
-        {
-            // IDs remain authoritative within a session. A missing saved ID is not permission to
-            // adopt another Component, even when its type, fields, or position match. Saving that
-            // mistaken binding on an ordinary apply would authorize a later recreate to delete it.
-            // The CLI reconnects for each command. An unchanged Slot ID with a missing Component
-            // is also grounds to stop, never evidence authorizing an ID-based match across connections.
-            if (!string.IsNullOrWhiteSpace(state.Id) &&
-                components.Any(candidate => TypeNamesEquivalent(candidate.Type, state.Type)))
-                throw new RLoopException("STABLE_COMPONENT_AMBIGUOUS",
-                    $"Saved Component '{state.Id}' is no longer on Slot '{state.SlotKey}' while the connection or observed Slot ID is unchanged. Other same-type Components cannot prove its ownership. No mutations were performed.",
-                    ExitCodes.ValidationFailed, new Dictionary<string, object?>
-                    {
-                        ["reason"] = "saved-id-not-found", ["savedId"] = state.Id, ["slotKey"] = state.SlotKey,
-                        ["candidateIds"] = components.Where(candidate => TypeNamesEquivalent(candidate.Type, state.Type))
-                            .Select(candidate => candidate.Id).ToArray()
-                    },
-                    ["Preserve the checkpoint and inspect the saved Component and its Slot. Do not delete or adopt a same-type candidate by position. If the managed Component was deliberately removed, back up the state and remove only its verified stale key before re-running apply to create a new managed Component."]);
-        }
+        if (state is not null && (sameSession || sameSlotId)) RejectMissingSavedComponent(components, state);
         if (state?.ComponentIndex == -1)
             throw new RLoopException("STABLE_COMPONENT_AMBIGUOUS",
                 $"Component '{state.Id}' has an unverified index and its saved ID is no longer on the Slot. Positional matching is unsafe.",
@@ -2196,10 +2318,28 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         return requestedOrdinal >= 0 && requestedOrdinal < matches.Length ? matches[requestedOrdinal] : null;
     }
 
-    private static IReadOnlyDictionary<string, string>? ResolveStateTopologyTargets(PreparedApply prepared,
-        ApplyStateComponent state, HashSet<string> resolving)
+    private static void RejectMissingSavedComponent(IReadOnlyList<ComponentSummary> components, ApplyStateComponent state)
     {
-        if (state.ReferenceSelectors is not { Count: > 0 } || !resolving.Add(state.SlotKey + "\n" + state.Id)) return null;
+        // In the same world, or on a Slot whose ID is unchanged when world identity is unknown,
+        // a same-type replacement cannot prove ownership of a missing Component.
+        if (string.IsNullOrWhiteSpace(state.Id) || components.Any(candidate => candidate.Id == state.Id)) return;
+        var candidateIds = components.Where(candidate => TypeNamesEquivalent(candidate.Type, state.Type))
+            .Select(candidate => candidate.Id).ToArray();
+        if (candidateIds.Length == 0) return;
+        throw new RLoopException("STABLE_COMPONENT_AMBIGUOUS",
+            $"Saved Component '{state.Id}' is no longer on Slot '{state.SlotKey}' in the same world session or with the same Slot ID and unconfirmed world identity. Other same-type Components cannot prove its ownership. No mutations were performed.",
+            ExitCodes.ValidationFailed, new Dictionary<string, object?>
+            {
+                ["reason"] = "saved-id-not-found", ["savedId"] = state.Id, ["slotKey"] = state.SlotKey,
+                ["candidateIds"] = candidateIds
+            },
+            ["Preserve the checkpoint and inspect the saved Component and its Slot. Do not delete or adopt a same-type candidate by position. If the managed Component was deliberately removed, back up the state and remove only its verified stale key before re-running apply to create a new managed Component."]);
+    }
+
+    private static IReadOnlyDictionary<string, string>? ResolveStateTopologyTargets(PreparedApply prepared,
+        string key, ApplyStateComponent state, HashSet<string> resolving)
+    {
+        if (state.ReferenceSelectors is not { Count: > 0 } || !resolving.Add(key)) return null;
         try
         {
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -2212,7 +2352,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         }
         finally
         {
-            resolving.Remove(state.SlotKey + "\n" + state.Id);
+            resolving.Remove(key);
         }
     }
 
@@ -2220,19 +2360,29 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
     {
         if (!StableSelectorSyntax.TryParse(selector, out var syntax)) return null;
         if (syntax!.Kind == "slot")
-            return prepared.State.Slots.TryGetValue(syntax.Key, out var slotState)
-                ? FindManagedSlot(prepared, slotState)?.Id : null;
+            return FindStateSlot(prepared, syntax.Key)?.Id;
         if (syntax.Kind == "slot-member")
             return FindStateSlot(prepared, syntax.Key)?.Members?.GetValueOrDefault(syntax.MemberName!)?.Id;
         if (!prepared.State.Components.TryGetValue(syntax.Key, out var componentState)) return null;
         var slot = FindStateSlot(prepared, componentState.SlotKey);
         if (slot is null) return null;
-        var referenceTargets = ResolveStateTopologyTargets(prepared, componentState, resolving);
-        var matches = StableComponentCandidates(slot.Components, componentState.Type, componentState.ComponentIndex,
-            componentState.MemberNames, componentState.IdentityValues, referenceTargets);
-        if (matches.Length != 1) return null;
-        if (syntax.Kind == "component") return matches[0].Id;
-        return matches[0].Members?.FirstOrDefault(member =>
+        var component = prepared.SameSession
+            ? slot.Components.FirstOrDefault(candidate => candidate.Id == componentState.Id &&
+                TypeNamesEquivalent(candidate.Type, componentState.Type))
+            : null;
+        if (component is null)
+        {
+            if (componentState.ComponentIndex == -1 || !string.IsNullOrEmpty(componentState.SupersededId)) return null;
+            if (prepared.SameSession || HasUnchangedSlotId(prepared, componentState.SlotKey, slot.Id))
+                RejectMissingSavedComponent(slot.Components, componentState);
+            var referenceTargets = ResolveStateTopologyTargets(prepared, syntax.Key, componentState, resolving);
+            var matches = StableComponentCandidates(slot.Components, componentState.Type, componentState.ComponentIndex,
+                componentState.MemberNames, componentState.IdentityValues, referenceTargets);
+            if (matches.Length != 1) return null;
+            component = matches[0];
+        }
+        if (syntax.Kind == "component") return component.Id;
+        return component.Members?.FirstOrDefault(member =>
             member.Key.Equals(syntax.MemberName, StringComparison.OrdinalIgnoreCase)).Value?.Id;
     }
 
@@ -2627,8 +2777,9 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
 
     private static void MarkSlotIndexesUnverified(PreparedApply prepared, string slotKey)
     {
+        // An unresolved key does not have a current index to invalidate or an ID to reconcile.
         foreach (var (key, saved) in prepared.State.Components.Where(pair => pair.Value.SlotKey == slotKey &&
-                     pair.Value.SupersededId is null).ToArray())
+                     pair.Value.SupersededId is null && !string.IsNullOrWhiteSpace(pair.Value.Id)).ToArray())
             prepared.State.Components[key] = saved with { ComponentIndex = -1 };
         Checkpoint(prepared);
     }
@@ -2662,21 +2813,36 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
     {
         if (prepared.SameSession) return;
         foreach (var node in prepared.Nodes.Where(node => node.Existing is not null))
-            if (prepared.State.Slots.TryGetValue(node.StableKey, out var saved))
-                prepared.State.Slots[node.StableKey] = saved with { Id = node.Existing!.Id };
+        {
+            if (!prepared.State.Slots.TryGetValue(node.StableKey, out var saved)) continue;
+            prepared.State.Slots[node.StableKey] = saved with { Id = node.Existing!.Id };
+            prepared.ConfirmedSlotKeys.Add(node.StableKey);
+        }
         foreach (var component in prepared.Components)
         {
             var current = component.Existing ?? component.Superseded ?? component.RelocationSource;
             if (current is null || !prepared.State.Components.TryGetValue(component.StableKey, out var saved)) continue;
             var slot = component.RelocationSource is null ? component.Node.Existing : FindStateSlot(prepared, saved.SlotKey);
             var index = slot!.Components.ToList().FindIndex(candidate => candidate.Id == current.Id);
-            prepared.State.Components[component.StableKey] = saved with { Id = current.Id, ComponentIndex = index };
+            prepared.State.Components[component.StableKey] = saved with
+                { Id = current.Id, ComponentIndex = index, PendingCreate = false };
+            prepared.ConfirmedComponentKeys.Add(component.StableKey);
         }
+
+        // A later prune must distinguish missing targets from verified bindings even if
+        // discovery was unavailable when this checkpoint was written.
+        foreach (var (key, slot) in prepared.State.Slots.ToArray())
+            if (!prepared.ConfirmedSlotKeys.Contains(key))
+                prepared.State.Slots[key] = slot with { Id = string.Empty };
+        foreach (var (key, component) in prepared.State.Components.ToArray())
+            if (!prepared.ConfirmedComponentKeys.Contains(key))
+                prepared.State.Components[key] = component with { Id = string.Empty };
     }
 
     private static void Checkpoint(PreparedApply prepared)
     {
         prepared.State.SessionId = prepared.Session.UniqueSessionId;
+        prepared.State.WorldSessionId = prepared.WorldSessionId;
         ApplyStateStore.Save(prepared.StatePath, prepared.State);
         prepared.CheckpointPending = false;
     }
@@ -2734,15 +2900,11 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
 
     private static bool IsDirectChild(SlotInfo parent, string id) => parent.Children.Any(child => child.Id == id);
 
-    // The parent snapshot is only deep enough for a root directly under the parent. A root found anywhere else keeps its own
-    // snapshot, placed first so that the ID de-duplication keeps its full subtree and its saved path segments.
-    private static void AddRootSnapshot(List<(SlotInfo Slot, string Path)> snapshots, SlotInfo parent, SlotInfo root, string path)
-    {
-        if (!IsDirectChild(parent, root.Id)) snapshots.Insert(0, (root, path));
-    }
+    private sealed record SlotSnapshot(SlotInfo Slot, string Path, IReadOnlyList<string> Segments);
 
     private sealed class PreparedApply(ApplyDocument document, ApplyOptions options, ApplyState state,
-        string statePath, SessionInfo session, string parentId, bool sameSession, IReadOnlyList<(SlotInfo Slot, string Path)> snapshots,
+        string statePath, SessionInfo session, string parentId, WorldSessionRelationship relationship, string? worldSessionId,
+        IReadOnlyList<SlotSnapshot> snapshots,
         IReadOnlyDictionary<string, string> slotMigrations, IReadOnlyDictionary<string, string> componentMigrations, IReadOnlyList<string> parentSegments)
     {
         public ApplyDocument Document { get; } = document;
@@ -2752,10 +2914,16 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         public bool CheckpointPending { get; set; }
         public SessionInfo Session { get; } = session;
         public string ParentId { get; } = parentId;
-        public bool SameSession { get; } = sameSession;
+        public WorldSessionRelationship Relationship { get; } = relationship;
+        public bool SameSession => Relationship == WorldSessionRelationship.Same;
+        public string? WorldSessionId { get; } = worldSessionId;
+        public HashSet<string> ConfirmedSlotKeys { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> ConfirmedComponentKeys { get; } = new(StringComparer.Ordinal);
+        public IReadOnlyDictionary<string, SlotInfo> RelocatedSlots { get; init; } = new Dictionary<string, SlotInfo>();
+        public IReadOnlySet<string> UnverifiedRelocatableNamesElsewhere { get; init; } = new HashSet<string>();
         public IReadOnlyDictionary<string, string> SavedSlotIds { get; init; } = new Dictionary<string, string>();
         public IReadOnlyList<string> ParentSegments { get; } = parentSegments;
-        public IReadOnlyDictionary<string, IReadOnlyList<string>> SnapshotSegments { get; } = BuildSegments(snapshots, state, parentId, parentSegments);
+        public IReadOnlyDictionary<string, IReadOnlyList<string>> SnapshotSegments { get; } = BuildSegments(snapshots);
         public IReadOnlyDictionary<string, string> SlotMigrations { get; } = slotMigrations;
         public IReadOnlyDictionary<string, string> ComponentMigrations { get; } = componentMigrations;
         public IReadOnlyList<SlotInfo> SnapshotSlots { get; } = snapshots.SelectMany(snapshot => Flatten(snapshot.Slot, snapshot.Path))
@@ -2766,8 +2934,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         public List<DeletionRuntime> Deletions { get; } = [];
         public List<AssetRuntime> Assets { get; } = [];
 
-        private static IReadOnlyDictionary<string, IReadOnlyList<string>> BuildSegments(IReadOnlyList<(SlotInfo Slot, string Path)> roots,
-            ApplyState state, string parentId, IReadOnlyList<string> parentSegments)
+        private static IReadOnlyDictionary<string, IReadOnlyList<string>> BuildSegments(IReadOnlyList<SlotSnapshot> roots)
         {
             var result = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
             void VisitSegments(SlotInfo slot, IReadOnlyList<string> names)
@@ -2776,8 +2943,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                 foreach (var child in slot.Children) VisitSegments(child, [.. names, child.Name]);
             }
             foreach (var root in roots)
-                VisitSegments(root.Slot, root.Slot.Id == parentId ? parentSegments :
-                    state.Slots.Values.FirstOrDefault(slot => slot.Id == root.Slot.Id)?.PathSegments ?? SlotPaths.LegacySegments(root.Path));
+                VisitSegments(root.Slot, root.Segments);
             return result;
         }
 

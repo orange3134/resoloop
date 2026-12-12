@@ -17,12 +17,13 @@ public sealed partial class WorldService
             throw new RLoopException("OBSERVE_SELECTOR_INVALID", "observe accepts only $member:key.Name selectors; use inspect for Slot structure.", ExitCodes.InvalidArguments);
         _ = RequireStateFile(stateFile, selectors[0]);
         var session = await client.GetSessionInfoAsync(cancellationToken);
+        var lookup = CreateStableReferenceLookup(cancellationToken, session.UniqueSessionId);
         var cache = new Dictionary<string, ComponentInfo>(StringComparer.Ordinal);
         var values = new Dictionary<string, ObservedMember>(StringComparer.Ordinal);
         foreach (var group in parsed.GroupBy(item => item.Syntax.Key, StringComparer.Ordinal))
         {
             var resolved = await ResolveStableReferenceCoreAsync(stateFile, "$component:" + group.Key,
-                session.UniqueSessionId, new HashSet<string>(StringComparer.Ordinal), cancellationToken, cache);
+                lookup, new HashSet<string>(StringComparer.Ordinal), cancellationToken, cache);
             var component = cache[resolved.Id];
             foreach (var item in group)
             {

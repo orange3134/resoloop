@@ -38,13 +38,16 @@ public sealed class UixResponsiveIntegrationTests
             var probe = await world.TestAsync(document, options, true, token);
             Assert.True(probe.Passed);
             var session = await client.GetSessionInfoAsync(token);
-            var canvas = await world.ResolveStableReferenceAsync(options.StateFile!, "$component:canvas-component", session.UniqueSessionId, token);
-            var label = await world.ResolveStableReferenceAsync(options.StateFile!, "$component:first-text", session.UniqueSessionId, token);
-            var scroll = await world.ResolveStableReferenceAsync(options.StateFile!, "$component:content-scroll", session.UniqueSessionId, token);
-            var font = await world.ResolveStableReferenceAsync(options.StateFile!, "$component:font", session.UniqueSessionId, token);
+            var references = await world.ResolveStableReferencesAsync(options.StateFile!,
+                ["$component:canvas-component", "$component:first-text", "$component:content-scroll",
+                    "$component:font", "$component:second-text"], token);
+            var canvas = references["$component:canvas-component"];
+            var label = references["$component:first-text"];
+            var scroll = references["$component:content-scroll"];
+            var font = references["$component:font"];
+            var second = references["$component:second-text"];
             var originalText = (await client.GetComponentAsync(label.Id, token)).Members["Content"].Value!.GetValue<string>();
             Assert.Equal(font.Id, (await client.GetComponentAsync(label.Id, token)).Members["Font"].TargetId);
-            var second = await world.ResolveStableReferenceAsync(options.StateFile!, "$component:second-text", session.UniqueSessionId, token);
             Assert.Equal(font.Id, (await client.GetComponentAsync(second.Id, token)).Members["Font"].TargetId);
             try
             {

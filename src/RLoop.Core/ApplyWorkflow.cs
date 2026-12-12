@@ -632,7 +632,12 @@ internal sealed record ApplyStateComponent(string Id, string SlotKey, string Typ
     IReadOnlyDictionary<string, JsonElement>? AssetFields = null,
     // The Component that a list-shrink recreate replaces, kept until apply removes it. Null when no recreate is in progress,
     // and then not written, so that a state without a recreate stays unchanged.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SupersededId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SupersededId = null)
+{
+    // A write-ahead record may exist even if the Component creation request did not land.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PendingCreate { get; init; }
+}
 internal sealed record ApplyStateAsset(string Kind, string SourceHash, string Url);
 
 internal sealed class ApplyState
@@ -640,6 +645,7 @@ internal sealed class ApplyState
     public int SchemaVersion { get; set; } = 2;
     public string OwnershipKey { get; set; } = string.Empty;
     public string? SessionId { get; set; }
+    public string? WorldSessionId { get; set; }
     public Dictionary<string, ApplyStateSlot> Slots { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, ApplyStateComponent> Components { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, ApplyStateAsset> Assets { get; set; } = new(StringComparer.Ordinal);
@@ -661,7 +667,8 @@ internal static class ApplyStateStore
     {
         try
         {
-            var state = JsonSerializer.Deserialize<ApplyState>(CheckpointFiles.Read(path), Options)
+            using var checkpoint = JsonDocument.Parse(CheckpointFiles.Read(path));
+            var state = checkpoint.RootElement.Deserialize<ApplyState>(Options)
                         ?? throw new JsonException("State was empty.");
             if (state.SchemaVersion is not (1 or 2))
                 throw new RLoopException("APPLY_STATE_VERSION_UNSUPPORTED", $"State file '{path}' has unsupported schemaVersion {state.SchemaVersion}.", ExitCodes.ValidationFailed);
@@ -670,6 +677,17 @@ internal static class ApplyStateStore
             state.Slots = new Dictionary<string, ApplyStateSlot>(state.Slots, StringComparer.Ordinal);
             state.Components = new Dictionary<string, ApplyStateComponent>(state.Components, StringComparer.Ordinal);
             state.Assets = new Dictionary<string, ApplyStateAsset>(state.Assets ?? [], StringComparer.Ordinal);
+            // Before worldSessionId was written, an empty ID marked a creation that had not been confirmed.
+            // A newer checkpoint can also clear previously observed IDs when changing world sessions.
+            if (!checkpoint.RootElement.EnumerateObject().Any(property =>
+                    property.Name.Equals(nameof(ApplyState.WorldSessionId), StringComparison.OrdinalIgnoreCase)))
+            {
+                foreach (var (key, component) in state.Components.ToArray())
+                    // Older versions also marked these reservations with an unverified index (-1) after a prune.
+                    if (component.Id == string.Empty && string.IsNullOrEmpty(component.SupersededId))
+                        state.Components[key] = component with
+                            { PendingCreate = true, ComponentIndex = component.ComponentIndex == -1 ? null : component.ComponentIndex };
+            }
             state.SchemaVersion = 2;
             return state;
         }

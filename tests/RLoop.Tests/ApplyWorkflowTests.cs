@@ -166,7 +166,7 @@ public sealed partial class ApplyWorkflowTests : IDisposable
         client.SessionId = "session-2";
         client.ResetWriteCounts();
 
-        var resolved = await service.ResolveStableReferenceAsync(state, "$slot:root", client.SessionId);
+        var resolved = await service.ResolveStableReferenceAsync(state, "$slot:root");
         var error = await Assert.ThrowsAsync<RLoopException>(() => service.PlanApplyAsync(document, new ApplyOptions(state)));
 
         Assert.Equal(first.SlotId, resolved.Id);
@@ -509,9 +509,10 @@ public sealed partial class ApplyWorkflowTests : IDisposable
         var originalId = Assert.Single(managed.Components).Id;
         client.PrependComponent(managed, "Test.Target", new Dictionary<string, string> { ["Enabled"] = "true" });
         client.SessionId = "session-2";
+        client.WorldSessionId = "world-reopened";
         client.ResetWriteCounts();
 
-        var resolved = await service.ResolveStableReferenceAsync(state, "$component:target", client.SessionId);
+        var resolved = await service.ResolveStableReferenceAsync(state, "$component:target");
         var reapplied = await service.ApplyAsync(document, new ApplyOptions(state));
 
         Assert.Equal(originalId, resolved.Id);
@@ -579,7 +580,7 @@ public sealed partial class ApplyWorkflowTests : IDisposable
         Assert.Equal(target.Components.Single().Id + ":Enabled", target.Components.Single().Members["TargetValue"].TargetId);
         client.SessionId = "reconnected";
         client.ResetWriteCounts();
-        var reference = await service.ResolveStableReferenceAsync(state, "$slot-member:child.Rotation", client.SessionId);
+        var reference = await service.ResolveStableReferenceAsync(state, "$slot-member:child.Rotation");
         Assert.Equal(expected, reference.Id);
         Assert.Equal("member", reference.Kind);
         var again = await service.ApplyAsync(document, new ApplyOptions(state));
@@ -667,9 +668,10 @@ public sealed partial class ApplyWorkflowTests : IDisposable
         var sourceB = root.Components.Single(component => component.Members["Target"].TargetId == targetB.Id);
         client.PrependComponent(root, "Test.Source", new Dictionary<string, string> { ["Target"] = targetA.Id });
         client.SessionId = "session-2";
+        client.WorldSessionId = "world-reopened";
         client.ResetWriteCounts();
 
-        var resolved = await service.ResolveStableReferenceAsync(state, "$component:source-b", client.SessionId);
+        var resolved = await service.ResolveStableReferenceAsync(state, "$component:source-b");
         var reapplied = await service.ApplyAsync(document, new ApplyOptions(state));
 
         Assert.Equal(sourceB.Id, resolved.Id);
@@ -687,6 +689,7 @@ public sealed partial class ApplyWorkflowTests : IDisposable
         await service.ApplyAsync(Document("rename", "[]"), new ApplyOptions(state));
 
         client.SessionId = "session-2";
+        client.WorldSessionId = "world-reopened";
         client.ResetWriteCounts();
         var renamedDocument = Document("rename", "[]", "ManagedRenamed");
         var renamePlan = await service.PlanApplyAsync(renamedDocument, new ApplyOptions(state));
@@ -1303,7 +1306,7 @@ public sealed partial class ApplyWorkflowTests : IDisposable
         Assert.Contains(plan.Changes, x => x.Key == "new" && x.Action == "create");
         Assert.Equal(0, client.Writes);
         await service.ApplyAsync(desired, options);
-        var current = await service.ResolveStableReferenceAsync(state, "$component:new", client.SessionId);
+        var current = await service.ResolveStableReferenceAsync(state, "$component:new");
         Assert.NotEqual(oldId, current.Id);
         Assert.Contains(Assert.Single(client.Root.Children).Components, c => c.Id == current.Id);
         Assert.Equal(prune ? 1 : 2, Assert.Single(client.Root.Children).Components.Count);
@@ -1330,7 +1333,7 @@ public sealed partial class ApplyWorkflowTests : IDisposable
         client.SessionId = "session-2";
         await service.ApplyAsync(desired, new ApplyOptions(state));
         Assert.Equal(2, Assert.Single(client.Root.Children).Components.Count);
-        Assert.Equal(keptId, (await service.ResolveStableReferenceAsync(state, "$component:kept", client.SessionId)).Id);
+        Assert.Equal(keptId, (await service.ResolveStableReferenceAsync(state, "$component:kept")).Id);
     }
 
     [Theory]
@@ -1538,6 +1541,9 @@ public sealed partial class ApplyWorkflowTests : IDisposable
         public string? TargetClaimedBy { get; set; }
         public CancellationTokenSource? Cancellation { get; set; }
         public string SessionId { get; set; } = "session-1";
+        public string? WorldSessionId { get; set; } = "world-1";
+        public int WorldSessionReads { get; private set; }
+        public Func<CancellationToken, Task<string?>>? WorldSessionLookup { get; set; }
         public bool LoseNextSlotCreateResponse { get; set; }
         public bool LoseNextFieldWriteResponse { get; set; }
         public int AssetImports { get; private set; }
@@ -1568,6 +1574,12 @@ public sealed partial class ApplyWorkflowTests : IDisposable
         public Task ConnectAsync(Uri uri, TimeSpan timeout, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task<SessionInfo> GetSessionInfoAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(Read(new SessionInfo("ws://fake", true, "test", "test", SessionId)));
+
+        public Task<string?> GetWorldSessionIdAsync(CancellationToken cancellationToken = default)
+        {
+            WorldSessionReads++;
+            return WorldSessionLookup?.Invoke(cancellationToken) ?? Task.FromResult(WorldSessionId);
+        }
 
         public Task<SlotInfo> GetSlotAsync(string id, int depth, bool includeComponentData, CancellationToken cancellationToken = default)
         {
@@ -1723,12 +1735,12 @@ public sealed partial class ApplyWorkflowTests : IDisposable
         public void ResetWriteCounts() { Writes = 0; BatchUpdates = 0; ComponentReads = 0; }
 
         // Simulates saving the world and loading it again: every Slot and Component except Root gets a new ID.
-        public void ReloadWorld(string sessionId)
+        public void ReloadWorld(string sessionId, string? retainedSlotId = null)
         {
             var ids = new Dictionary<string, string>(StringComparer.Ordinal);
             void Assign(FakeSlot slot)
             {
-                if (slot != Root) ids[slot.Id] = "S" + _nextSlot++;
+                if (slot != Root) ids[slot.Id] = slot.Id == retainedSlotId ? slot.Id : "S" + _nextSlot++;
                 foreach (var component in slot.Components) ids[component.Id] = "C" + _nextComponent++;
                 foreach (var child in slot.Children) Assign(child);
             }
@@ -1773,11 +1785,21 @@ public sealed partial class ApplyWorkflowTests : IDisposable
             }
             Register(Root);
             SessionId = sessionId;
+            WorldSessionId = Guid.NewGuid().ToString("N");
         }
 
-        public FakeComponent PrependComponent(FakeSlot slot, string type, IReadOnlyDictionary<string, string> fields)
+        public FakeSlot AddSlotWithId(FakeSlot parent, string id, string name)
         {
-            var component = new FakeComponent("C" + _nextComponent++, type);
+            var slot = new FakeSlot(id, name, parent.Id, null, null, null);
+            _slots.Add(id, slot);
+            parent.Children.Add(slot);
+            return slot;
+        }
+
+        public FakeComponent PrependComponent(FakeSlot slot, string type, IReadOnlyDictionary<string, string> fields,
+            string? id = null)
+        {
+            var component = new FakeComponent(id ?? "C" + _nextComponent++, type);
             foreach (var member in _knownMembers.GetValueOrDefault(type) ?? [])
                 component.Members[member] = InitialMember(component.Id, member);
             SetFields(component, fields);
