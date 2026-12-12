@@ -65,6 +65,13 @@ public sealed class OutputWriter(bool json, bool brief = false) : IDisposable
         else
         {
             Console.Error.WriteLine($"{error.Code}: {error.Message}");
+            if (error.Code == "APPLY_VALIDATION_FAILED" &&
+                error.Context.TryGetValue("issues", out var value) &&
+                value is IReadOnlyList<ApplyValidationIssue> issues)
+            {
+                foreach (var issue in issues.Where(issue => issue.Code == "APPLY_DRIVEN_REFERENCE_CONFLICT"))
+                    Console.Error.WriteLine($"  {issue.Code}: {issue.Path}: {issue.Message}");
+            }
             foreach (var suggestion in error.Suggestions) Console.Error.WriteLine($"  next: {suggestion}");
         }
     }

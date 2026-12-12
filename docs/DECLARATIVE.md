@@ -56,6 +56,8 @@ vector、quaternion、color/colorXなどの構造値はJSON arrayまたは`x/y/z
 
 Componentの`fields`はapplyごとに収束させます。runtimeが更新するcounter、history、選択状態などは`initialFields`へ置くと、新規作成時だけ初期化され、adopt・再applyでは上書きされません。ただし、list memberの宣言要素数が実機より少ないためにComponentを作り直すapply（planの`recreate`）では、新しいComponentへ`initialFields`を設定し直すため値は初期値に戻り、宣言していないmemberも型の既定値に戻ります。同型Componentが複数あり再接続時の識別が必要なら、不変な管理値のmember名を`identityFields`へ指定してください。identity fieldは`fields`または`initialFields`にも存在する必要があります。stateはtype ordinalだけでなく、Slot内index、管理member集合、identity値を保存し、複数候補が残る場合は`STABLE_COMPONENT_AMBIGUOUS`として停止します。applyがComponentを削除・移動した後は、同じSlotに残るkeyのindexも実機の並びに合わせて保存し直します。中断した作り直し（`supersededId`が残るstate）や未確認index（`componentIndex: -1`）のstable selectorは、同じワールドセッションで現在の保存IDを確認できる場合だけ解決します。セッションが変わった場合や現在のセッションが不明な場合、保存IDが空・消失した場合は、候補が1件でも型や位置で補完せず`STABLE_COMPONENT_AMBIGUOUS`で停止します。stateを残し、所有と対応するComponentを確認して復旧してください。
 
+`initialFields` は書き込みを作成時に限ります。stable selector で宣言した参照は、その場合も checkpoint の照合条件になります。別の Component が実行中に参照を駆動する場合は、駆動元の結線を宣言し、受け側の `fields` と `initialFields` からその参照を外してください。数値・文字列・選択状態などの初期値には引き続き `initialFields` を使えます。
+
 CLI の `validate --strict`、`plan`、`apply`、`test` は、ownership の作業ルートへ `FrooxEngine.AI_GeneratedContent` を自動追加し、`Source` を実行中の resoloop の名前とバージョン（例: `[resoloop 0.1.0]`）へ収束させます。子 Slot のうち `runtimeRelocatable: true` のルート、または `Grabbable`、`RawDataTool`、`AvatarRoot`、`ObjectRoot` を持つルートにも同じ Component を追加します。この自動 Component は plan と state に含まれ、2回目の apply では書き込みません。入力 JSON 自体は書き換えません。低水準の `slot create` では、そのコマンドで作った Slot 自体を生成オブジェクトのルートとして同様にタグ付けします。
 
 ## Transform管理とstable key migration
@@ -194,7 +196,9 @@ checkpoint schema 2はSlotのexact name segmentsを保存します。`resoloop s
 
 同じ表示名でも新keyは新roleとして作成し、旧roleのprune対象とは別IDにします。live/stale keyの同一Slot所有は`APPLY_SLOT_OWNERSHIP_CONFLICT`で変更前に停止します。Component/Slotのライフサイクル変更後はsymbolic referenceを読み戻して1回修復し、なお保持されない場合は`APPLY_REFERENCE_NOT_RETAINED`を返します。旧driverがtargetを占有する場合は明示pruneの計画を確認してください。自動でpruneを有効化することはありません。
 
-保存済みの参照を使って Component を探し直すときは、現行の展開済み宣言の `fields` または `initialFields` に stable selector が残るメンバーを照合に使います。そのメンバーの参照先を変更するときも、前回の checkpoint の参照先で元の Component を特定してから更新します。条件を外した後、同型 Component が残る状態で参照先が未解決、または候補が 1 件に絞れない場合は、位置を使わず変更前に `STABLE_COMPONENT_AMBIGUOUS` で停止します。宣言から消えたキーを prune する場合は、そのキーに記録した参照条件を使います。`observe` と Flux binding には、更新後の宣言で apply して保存した checkpoint を使ってください。
+同じ manifest 内に Reflection で確認できる駆動元と受け側の stable selector がある場合、`validate --strict` と diff/apply の事前検証は書き込み前に停止します。外側のエラーコードは `APPLY_VALIDATION_FAILED`、詳細コードは `APPLY_DRIVEN_REFERENCE_CONFLICT` です。既定のテキスト出力には競合ごとに駆動元の宣言位置とキー／メンバー、受け側の宣言位置とキー／メンバーを表示します。JSON では詳細を `error.context.issues[]` の `code`、`path`、`message` で確認できます。対象は確認済みの `DriveRef<AssetRef<T>>` です。通常の `validate` はオフラインで宣言の形と参照の構文を検査します。
+
+保存済みの参照を使って Component を探し直すときは、現行の展開済み宣言の `fields` または `initialFields` に stable selector が残るメンバーを照合に使います。そのメンバーの参照先を変更するときも、前回の checkpoint の参照先で元の Component を特定してから更新します。条件を外した後、同型 Component が残る状態で参照先が未解決、または候補が 1 件に絞れない場合は、位置を使わず変更前に `STABLE_COMPONENT_AMBIGUOUS` で停止します。宣言から消えたキーを prune する場合は、そのキーに記録した参照条件を使います。再照合で、型・メンバー・identity が一致する保存 ID の Component が同じ Slot に残っていても、保存参照を照合して候補が 0 件になる場合は `STABLE_COMPONENT_AMBIGUOUS`（`saved-reference-mismatch`）で止まります。受け側の宣言から駆動される参照を外したら、diff で既存の Component を再利用できることを確認してから apply してください。`observe` と Flux binding は checkpoint の情報だけで解決するため、apply で更新した checkpoint を使います。
 
 同じワールドセッションで保存IDのComponentが消失し、そのSlotに別の同型Componentが残る場合は、plan/applyは変更前に`STABLE_COMPONENT_AMBIGUOUS`（`reason: saved-id-not-found`）で停止します。ワールドセッションの同一性が不明で、観測したSlotのIDが変わっていない場合も同じです。型・member・位置が一致しても別のComponentを自動で引き継ぎません。stateを保持して対応を確認してください。管理対象を意図的に削除したと確認できた場合は、stateをバックアップし、その削除済みComponentのkeyだけをstateから外して再applyすると、新しい管理Componentを作成します。ワールド再読込でセッションが変わった場合は、従来どおり保存された照合情報を使います。
 

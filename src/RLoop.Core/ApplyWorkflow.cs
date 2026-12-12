@@ -183,7 +183,25 @@ public sealed record ApplyComponentSpec(
     string? Key = null,
     string? MigrateFrom = null,
     IReadOnlyDictionary<string, JsonElement>? InitialFields = null,
-    IReadOnlyList<string>? IdentityFields = null);
+    IReadOnlyList<string>? IdentityFields = null)
+{
+    internal bool TryGetDeclaredField(string memberName, out JsonElement value)
+    {
+        value = default;
+        return Fields?.TryGetValue(memberName, out value) == true ||
+               InitialFields?.TryGetValue(memberName, out value) == true;
+    }
+
+    internal bool TryGetReferenceSelector(string memberName, out string selector)
+    {
+        selector = string.Empty;
+        if (!TryGetDeclaredField(memberName, out var value) || value.ValueKind != JsonValueKind.String) return false;
+        var raw = value.GetString() ?? string.Empty;
+        if (!StableSelectorSyntax.TryParse(raw, out var parsed) || parsed!.Kind == "member" && parsed.MemberName is null) return false;
+        selector = raw;
+        return true;
+    }
+}
 
 public sealed record ApplyNodeSpec(
     ApplySlotSpec Slot,
@@ -494,6 +512,7 @@ public static class ApplyDocumentValidator
                             await client.ValidateComponentMemberAsync(definition.FullTypeName, field.Key, raw, cancellationToken);
                         }
                         catch (RLoopException ex) { Issue(ex.Code, ex.Message, componentPath + ".fields." + field.Key); }
+                        ValidateDrivenReference(component, componentPath, field, member, componentKeys, definitions, issues);
                     }
                 }
             }
@@ -530,6 +549,37 @@ public static class ApplyDocumentValidator
 
     private static IEnumerable<KeyValuePair<string, JsonElement>> EnumerateComponentFields(ApplyComponentSpec component) =>
         (component.Fields ?? new Dictionary<string, JsonElement>()).Concat(component.InitialFields ?? new Dictionary<string, JsonElement>());
+
+    private static void ValidateDrivenReference(ApplyComponentSpec source, string sourcePath,
+        KeyValuePair<string, JsonElement> field, MemberDefinitionInfo sourceMember,
+        IReadOnlyDictionary<string, (ApplyComponentSpec Spec, string Path)> componentKeys,
+        IReadOnlyDictionary<string, ComponentTypeInfo> definitions, List<ApplyValidationIssue> issues)
+    {
+        // AssetMultiplexer.Target reflects a DriveRef whose argument is the AssetRef it drives.
+        const string assetRef = "[FrooxEngine]FrooxEngine.AssetRef<";
+        var targetType = sourceMember.TargetType;
+        if (sourceMember.Kind != "reference" || targetType is null ||
+            !targetType.StartsWith(assetRef, StringComparison.Ordinal) || !targetType.EndsWith('>') ||
+            targetType.Length <= assetRef.Length + 1 ||
+            sourceMember.MemberType != $"[FrooxEngine]FrooxEngine.DriveRef<{targetType}>")
+            return;
+
+        if (field.Value.ValueKind != JsonValueKind.String ||
+            !StableSelectorSyntax.TryParse(field.Value.GetString()!, out var selector) ||
+            selector is not { Kind: "member", MemberName: { } targetMember } ||
+            !componentKeys.TryGetValue(selector.Key, out var target) ||
+            !definitions.TryGetValue(target.Spec.Type, out var definition) ||
+            !definition.Members.Any(member => member.Name == targetMember && member.Kind == "reference") ||
+            !target.Spec.TryGetReferenceSelector(targetMember, out _))
+            return;
+
+        var sourceFields = source.Fields?.ContainsKey(field.Key) == true ? "fields" : "initialFields";
+        var targetFields = target.Spec.Fields?.ContainsKey(targetMember) == true ? "fields" : "initialFields";
+        issues.Add(new ApplyValidationIssue("APPLY_DRIVEN_REFERENCE_CONFLICT",
+            $"'{source.Key ?? sourcePath}.{field.Key}' drives '{selector.Key}.{targetMember}', which also declares a stable reference at " +
+            $"'{target.Path}.{targetFields}.{targetMember}'. Remove the driven reference from that declaration and keep the driver connection.",
+            $"{sourcePath}.{sourceFields}.{field.Key}"));
+    }
 
     public static void ThrowIfInvalid(ApplyValidationResult result)
     {
