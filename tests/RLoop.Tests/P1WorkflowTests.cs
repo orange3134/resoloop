@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using RLoop.Core;
 using RLoop.Flux;
@@ -448,6 +449,89 @@ public sealed partial class P1WorkflowTests : IDisposable
         Assert.False(failure.Success);
         Assert.False(failure.AutoDiscovery);
         Assert.Contains("Could not find FrooxEngine assemblies", failure.Message);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FluxManagedDataProbePrefersPrimaryThenOrdinaryDiagnostics(bool? hasPrimary)
+    {
+        const string stdout = "module.pg(1,2,3,4): warning: ordinary diagnostic";
+        const string stderr = """
+            module.pg(2,3,4,5): error: primary diagnostic
+               at Sdk.Command.Main()
+            """;
+        var diagnostics = FluxDiagnostics.Parse(stdout, stderr);
+        var ordinary = Assert.Single(diagnostics, diagnostic => diagnostic.Channel == "stdout");
+        var primary = Assert.Single(diagnostics, diagnostic => diagnostic.Channel == "stderr");
+        var tool = new FakeFluxTool
+        {
+            BuildResult = new FluxResult(false, 1, stdout, stderr, Diagnostics: diagnostics,
+                PrimaryDiagnostics: hasPrimary switch { true => [primary], false => [], null => null })
+        };
+
+        var result = await FluxManagedDataProbe.RunAsync(tool, null);
+
+        Assert.Equal((hasPrimary == true ? primary : ordinary).Message, result.Message);
+    }
+
+    [Theory]
+    [InlineData("\n", true)]
+    [InlineData("\r\n", false)]
+    public async Task FluxManagedDataProbeShowsTheCompleteExceptionMessageBeforeTheStack(string newline, bool stderrIsComplete)
+    {
+        var message = string.Join(newline, [
+            "Unhandled exception. System.Exception: Missing managed libraries",
+            "- FrooxEngine.dll", "- LZ4.dll", "- MimeDetective.dll", "- BepuPhysics.dll",
+            "- Elements.Assets.dll", "- Elements.Quantity.dll", "- Elements.Core.dll",
+            "- ProtoFluxBindings.dll", "- ProtoFlux.Nodes.FrooxEngine.dll", "- ProtoFlux.Nodes.Core.dll", "- ProtoFlux.Core.dll",
+            "", "These were the directories I searched in:", "- /sdk/managed", "- /steam/managed"
+        ]);
+        var exception = message + newline + "   at FluxSDK.FrooxBridge.Load.throwMissingAssemblies()"
+            + newline + "   at FluxSDK.CLI.Main.main(String[] args) in /sdk/Main.fs:line 32";
+        const string otherHeader = "Unhandled exception. System.InvalidOperationException: Other stream";
+        var tool = new FakeFluxTool
+        {
+            BuildResult = stderrIsComplete
+                ? new FluxResult(false, 134, otherHeader + "\n   at Other.Command.Main()", exception)
+                : new FluxResult(false, 134, exception, otherHeader)
+        };
+
+        var result = await FluxManagedDataProbe.RunAsync(tool, null);
+
+        Assert.Equal(message.ReplaceLineEndings("\n"), result.Message.ReplaceLineEndings("\n"));
+    }
+
+    [Fact]
+    public async Task FluxManagedDataProbePreservesBothEndsOfAnOversizedExceptionMessage()
+    {
+        var exception = "Unhandled exception. System.Exception: FrooxEngine.dll\n"
+            + string.Concat(Enumerable.Repeat("💾", 2500))
+            + "\nSearch directory: /steam/managed\n   at FluxSDK.CLI.Main.main(String[] args)";
+        var tool = new FakeFluxTool { BuildResult = new FluxResult(false, 134, "", exception) };
+
+        var result = await FluxManagedDataProbe.RunAsync(tool, null);
+
+        Assert.InRange(result.Message.Length, 1, 4096);
+        Assert.Contains("FrooxEngine.dll", result.Message);
+        Assert.Contains("/steam/managed", result.Message);
+        Assert.Contains("truncated", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("FluxSDK.CLI.Main", result.Message);
+        _ = new UnicodeEncoding(false, false, true).GetByteCount(result.Message);
+    }
+
+    [Theory]
+    [InlineData("Unhandled exception. System.Exception:\n\n   at Sdk.Command.Main()", "at Sdk.Command.Main()")]
+    [InlineData("Unhandled exception. System.Exception: incomplete\nlast line\n", "last line")]
+    [InlineData("", "Flux-SDK check/build probe failed with exit code 134.")]
+    public async Task FluxManagedDataProbeUsesFallbackWhenNoExceptionMessageCanBeExtracted(string stderr, string expected)
+    {
+        var tool = new FakeFluxTool { BuildResult = new FluxResult(false, 134, "", stderr) };
+
+        var result = await FluxManagedDataProbe.RunAsync(tool, null);
+
+        Assert.Equal(expected, result.Message);
     }
 
     [Fact]

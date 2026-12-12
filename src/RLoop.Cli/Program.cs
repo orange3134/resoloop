@@ -544,13 +544,17 @@ public static partial class Program
                     probe.AutoDiscovery
                         ? $"Not explicitly configured; Flux-SDK auto-discovery succeeded. {probe.Message}"
                         : $"Configured path resolved successfully: {probe.LibraryPath}. {probe.Message}");
+            var pathSuggestion = probe.AutoDiscovery
+                ? "Set RESONITE_MANAGED_DATA_PATH or --library-path to the active Resonite managed DLL directory."
+                : "Correct RESONITE_MANAGED_DATA_PATH or --library-path, or remove the configured path to retry Flux-SDK auto-discovery.";
             return new DoctorCheck("resonite-managed-data", "warning", false,
                 probe.AutoDiscovery
                     ? $"Not explicitly configured; Flux-SDK auto-discovery failed: {probe.Message}"
                     : $"Configured path failed the Flux-SDK check/build probe: {probe.LibraryPath}. {probe.Message}",
-                probe.AutoDiscovery
-                    ? "Set RESONITE_MANAGED_DATA_PATH or --library-path to the active Resonite managed DLL directory."
-                    : "Correct RESONITE_MANAGED_DATA_PATH or omit it to retry Flux-SDK auto-discovery.");
+                pathSuggestion + " For full output, use the same SDK, environment, and library path to run " +
+                "resoloop flux check <file.pg> --json with a small existing .pg file. " +
+                "Read error.context.stdout and error.context.stderr if it fails. " +
+                "If doctor used --project DIR, run from DIR or pass the effective --library-path as an absolute path.");
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
@@ -1253,7 +1257,7 @@ Project setup:
   resoloop manifest scaffold --output NEW_FILE.json [--key panel] [--json]
   resoloop manifest scaffold --kind provider --key KEY --type REFLECTED_TYPE --output NEW_NODE.json [--json]
   resoloop skills sync [DIRECTORY] (--check | --update) [--json]
-  resoloop doctor [--url ws://localhost:PORT] [--project DIR] [--json]
+  resoloop doctor [--url ws://localhost:PORT] [--project DIR] [--library-path DIR] [--json]
   resoloop plugin install SOURCE [--ref GIT_REF] [--project DIR] [--json]
   resoloop plugin list [--project DIR] [--json]
   resoloop plugin remove NAME --yes [--project DIR] [--json]   (also deletes the plugin's data/ directory)

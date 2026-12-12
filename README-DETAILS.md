@@ -373,6 +373,8 @@ resoloop flux watch examples/flux/resoloop.flux.json --json
 
 Flux-SDK 1.11 は宣言名に `.pg` を付けたスロットを作成します（例 `ResoLoopHello.pg`）。同じ親に 1.9 形式の `ResoLoopHello` が残っている場合、二重に実行されるのを防ぐためデプロイ前に停止します。既存のスロットと配線を確認し、古いモジュールを移行してから再実行してください。
 
+`resoloop doctor --library-path DIR --json` で DLL の探索先を指定できます。`resonite-managed-data` のプローブが失敗したら、メッセージに出た DLL と探索先を確認してください。SDK の全文が必要な場合は、同じ SDK・環境・実効パスで実在する小さな `.pg` に対して `resoloop flux check <file.pg> --json` を実行し、失敗時の `error.context.stdout` と `error.context.stderr` を読みます。`doctor --project DIR` を使った場合は、DIR に移動するか、実効の `--library-path` を絶対パスで渡してください。
+
 弾、標的、エフェクトなど多数の同型オブジェクトは、各templateへ完全なFlux graphを複製せず、template側を不可避なDriverやadapterだけに留めます。instance stateは`Projectile/Active`のような型付き・名前空間付きDynamicVariableへ置き、上限付きpoolを1つのcontroller moduleから走査、確保、更新、完全reset、再利用します。これによりpool数を増やしてもProtoFlux module数とdeploy costが比例増加しません。[PooledProjectiles.pg](examples/flux/PooledProjectiles.pg)と[manifest](examples/flux/pooled-projectiles.flux.json)が最小例です。
 
 `flux deploy-manifest`の再実行では、source/依存hashと各binding名・方向・実際の接続先を確認し、一致すればワールド再読込後もmoduleを保持します。IDが同じでも配線を観測し、入れ替わった接続や曖昧な構造をno-opにはしません。`moduleSlotIdBefore` / `moduleSlotIdAfter`と各moduleの`reason`で結果を確認してください。0.2.0のbinding付きstateからは一度再deployが必要です。検証不能な構造も再deployになるため、保持したいruntime stateがある場合は退避してから実行します。[判定と互換性の詳細](docs/DECLARATIVE.md)を参照してください。
