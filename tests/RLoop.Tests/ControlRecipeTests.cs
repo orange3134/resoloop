@@ -33,7 +33,11 @@ public sealed class ControlRecipeTests : IDisposable
         Assert.Equal("$member:selection-state.Value", components["option-b-choice"].Fields!["TargetValue"].GetString());
         Assert.Equal("$member:option-a-selected.Value", components["option-a-choice"].Fields!["CheckVisual"].GetString());
         Assert.Equal("$component:editable-text", components["input-editor"].Fields!["Text"].GetString());
-        Assert.Equal("$component:editable-text", components["input-input"].Fields!["__text"].GetString());
+        var input = components["input-input"];
+        var inputLink = Assert.Single(input.Fields!);
+        Assert.Equal("Editor", inputLink.Key);
+        Assert.Equal("$component:input-editor", inputLink.Value.GetString());
+        Assert.False(input.InitialFields?.ContainsKey("__text") == true);
         Assert.False(components["input-button"].Fields!["ClearFocusOnPress"].GetBoolean());
         Assert.True(components["toggle-button"].Fields!["SendSlotEvents"].GetBoolean());
         foreach (var key in new[] { "enabled-state", "selection-state", "slider-slider" })

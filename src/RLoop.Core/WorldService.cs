@@ -1236,20 +1236,31 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
             BuildNode(prepared, spec.Children![i], node, childParent, path, false);
     }
 
+    private static IEnumerable<(ApplyComponentSpec Spec, string StableKey, string NormalizedType, int Ordinal)>
+        GetComponentDeclarations(NodeRuntime node)
+    {
+        var typeOrdinals = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var spec in node.ComponentSpecs)
+        {
+            var normalizedType = NormalizeType(spec.Type);
+            var ordinal = typeOrdinals.GetValueOrDefault(normalizedType);
+            typeOrdinals[normalizedType] = ordinal + 1;
+            yield return (spec, spec.Key ?? $"{node.StableKey}/component:{normalizedType}:{ordinal}", normalizedType, ordinal);
+        }
+    }
+
     private static void BuildComponentPlans(PreparedApply prepared)
     {
-        foreach (var node in prepared.Nodes)
+        var declarations = prepared.Nodes.Select(node => (Node: node, Components: GetComponentDeclarations(node).ToArray())).ToArray();
+        prepared.ComponentDeclarations = declarations.SelectMany(node => node.Components)
+            .ToDictionary(component => component.StableKey, component => component.Spec, StringComparer.Ordinal);
+        foreach (var (node, components) in declarations)
         {
-            var typeOrdinals = new Dictionary<string, int>(StringComparer.Ordinal);
-            foreach (var spec in node.ComponentSpecs)
+            foreach (var (spec, stableKey, normalizedType, ordinal) in components)
             {
-                var normalizedType = NormalizeType(spec.Type);
-                var ordinal = typeOrdinals.GetValueOrDefault(normalizedType);
-                typeOrdinals[normalizedType] = ordinal + 1;
-                var stableKey = spec.Key ?? $"{node.StableKey}/component:{normalizedType}:{ordinal}";
                 prepared.State.Components.TryGetValue(stableKey, out var stateComponent);
                 var relocating = stateComponent is not null && stateComponent.SlotKey != node.StableKey;
-                var topologyTargets = stateComponent is null ? null :
+                var topologyTargets = stateComponent is null ? default :
                     ResolveStateTopologyTargets(prepared, stableKey, stateComponent, new HashSet<string>(StringComparer.Ordinal));
                 // A new key on an already managed Slot is a new object, not an ordinal rename.
                 // Otherwise it can alias a retained key or a stale key scheduled for pruning.
@@ -1260,10 +1271,10 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                 ComponentSummary? existing;
                 if (resumed)
                 {
-                    var components = node.Existing?.Components ?? [];
-                    superseded = components.FirstOrDefault(candidate => candidate.Id == stateComponent!.SupersededId);
+                    var currentComponents = node.Existing?.Components ?? [];
+                    superseded = currentComponents.FirstOrDefault(candidate => candidate.Id == stateComponent!.SupersededId);
                     existing = string.IsNullOrEmpty(stateComponent!.Id) || stateComponent.Id == stateComponent.SupersededId ? null :
-                        components.FirstOrDefault(candidate => candidate.Id == stateComponent.Id);
+                        currentComponents.FirstOrDefault(candidate => candidate.Id == stateComponent.Id);
                 }
                 else
                 {
@@ -2287,7 +2298,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         prepared.SavedSlotIds.GetValueOrDefault(key) == observedId;
 
     private static ComponentSummary? MatchComponent(IReadOnlyList<ComponentSummary> components, string type, int ordinal,
-        ApplyStateComponent? state, bool sameSession, IReadOnlyDictionary<string, string>? referenceTargets = null,
+        ApplyStateComponent? state, bool sameSession, StateTopology topology = default,
         bool sameSlotId = false)
     {
         if (state is not null && sameSession)
@@ -2302,8 +2313,9 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                 ExitCodes.ValidationFailed, new Dictionary<string, object?> { ["candidateIds"] = components.Select(x => x.Id).ToArray(),
                     ["slotKey"] = state.SlotKey },
                 ["Inspect the saved Component binding before applying again."]);
-        var matches = StableComponentCandidates(components, state?.Type ?? type, state?.ComponentIndex,
-            state?.MemberNames, state?.IdentityValues, referenceTargets);
+        var matches = state is null
+            ? StableComponentCandidates(components, type, null, null, null)
+            : SavedComponentCandidates(components, state, topology);
         if (matches.Length > 1 && state is not null && (state.MemberNames is not null || state.IdentityValues is not null))
             throw new RLoopException("STABLE_COMPONENT_AMBIGUOUS",
                 $"Stable Component on Slot '{state.SlotKey}' matches multiple runtime Components.", ExitCodes.ValidationFailed,
@@ -2312,7 +2324,7 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
                 ["Inspect candidateIds and preserve the existing state. Adding identityFields to a manifest does not populate an older checkpoint's identity values.",
                  "Prefer named provider Slots for new content. For existing content, verify ownership and each candidate before an explicit recovery; never guess by ordinal or automatically adopt."]);
         if (matches.Length == 1) return matches[0];
-        if (state is not null && (state.MemberNames is not null || state.IdentityValues is not null)) return null;
+        if (state is not null && (topology.Reduced || state.MemberNames is not null || state.IdentityValues is not null)) return null;
         matches = components.Where(x => TypeNamesEquivalent(x.Type, state?.Type ?? type)).ToArray();
         var requestedOrdinal = state?.TypeOrdinal ?? ordinal;
         return requestedOrdinal >= 0 && requestedOrdinal < matches.Length ? matches[requestedOrdinal] : null;
@@ -2336,23 +2348,38 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
             ["Preserve the checkpoint and inspect the saved Component and its Slot. Do not delete or adopt a same-type candidate by position. If the managed Component was deliberately removed, back up the state and remove only its verified stale key before re-running apply to create a new managed Component."]);
     }
 
-    private static IReadOnlyDictionary<string, string>? ResolveStateTopologyTargets(PreparedApply prepared,
+    private readonly record struct StateTopology(IReadOnlyDictionary<string, string>? Targets, bool Reduced, bool Unresolved);
+
+    private static StateTopology ResolveStateTopologyTargets(PreparedApply prepared,
         string key, ApplyStateComponent state, HashSet<string> resolving)
     {
-        if (state.ReferenceSelectors is not { Count: > 0 } || !resolving.Add(key)) return null;
+        if (state.ReferenceSelectors is not { Count: > 0 }) return default;
+        var entered = resolving.Add(key);
         try
         {
+            var current = prepared.ComponentDeclarations.GetValueOrDefault(key);
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            var reduced = false;
+            var unresolved = false;
             foreach (var reference in state.ReferenceSelectors)
             {
-                var target = ResolveStateReferenceId(prepared, reference.Value, resolving);
+                // The declaration selects the member names. The checkpoint still supplies their previous targets.
+                // Pruning a key with no declaration uses all its saved references.
+                if (current is not null && !TryGetReferenceSelector(current, reference.Key, out _))
+                {
+                    reduced = true;
+                    continue;
+                }
+                // A cycle prevents resolving the target, but it does not restore an omitted selector.
+                var target = entered ? ResolveStateReferenceId(prepared, reference.Value, resolving) : null;
                 if (target is not null) result[reference.Key] = target;
+                else unresolved = true;
             }
-            return result.Count == 0 ? null : result;
+            return new StateTopology(result.Count == 0 ? null : result, reduced, unresolved);
         }
         finally
         {
-            resolving.Remove(key);
+            if (entered) resolving.Remove(key);
         }
     }
 
@@ -2375,15 +2402,35 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
             if (componentState.ComponentIndex == -1 || !string.IsNullOrEmpty(componentState.SupersededId)) return null;
             if (prepared.SameSession || HasUnchangedSlotId(prepared, componentState.SlotKey, slot.Id))
                 RejectMissingSavedComponent(slot.Components, componentState);
-            var referenceTargets = ResolveStateTopologyTargets(prepared, syntax.Key, componentState, resolving);
-            var matches = StableComponentCandidates(slot.Components, componentState.Type, componentState.ComponentIndex,
-                componentState.MemberNames, componentState.IdentityValues, referenceTargets);
+            var topology = ResolveStateTopologyTargets(prepared, syntax.Key, componentState, resolving);
+            var matches = SavedComponentCandidates(slot.Components, componentState, topology);
             if (matches.Length != 1) return null;
             component = matches[0];
         }
         if (syntax.Kind == "component") return component.Id;
         return component.Members?.FirstOrDefault(member =>
             member.Key.Equals(syntax.MemberName, StringComparison.OrdinalIgnoreCase)).Value?.Id;
+    }
+
+    private static ComponentSummary[] SavedComponentCandidates(IReadOnlyList<ComponentSummary> components,
+        ApplyStateComponent state, StateTopology topology)
+    {
+        var matches = StableComponentCandidates(components, state.Type, topology.Reduced ? null : state.ComponentIndex,
+            state.MemberNames, state.IdentityValues, topology.Targets);
+        if (!topology.Reduced || (!topology.Unresolved && matches.Length == 1)) return matches;
+
+        var sameTypeIds = components.Where(candidate => TypeNamesEquivalent(candidate.Type, state.Type))
+            .Select(candidate => candidate.Id).ToArray();
+        if (sameTypeIds.Length == 0) return [];
+        throw new RLoopException("STABLE_COMPONENT_AMBIGUOUS",
+            $"The remaining reference evidence does not identify a single Component on Slot '{state.SlotKey}'. No mutations were performed.",
+            ExitCodes.ValidationFailed,
+            new Dictionary<string, object?>
+            {
+                ["slotKey"] = state.SlotKey, ["type"] = state.Type, ["candidateIds"] = sameTypeIds,
+                ["matchingIds"] = matches.Select(candidate => candidate.Id).ToArray(), ["unresolvedReference"] = topology.Unresolved
+            },
+            ["Inspect the existing Components and their saved reference targets before applying again."]);
     }
 
     private static ComponentSummary[] StableComponentCandidates(IReadOnlyList<ComponentSummary> components, string type,
@@ -2929,6 +2976,8 @@ public sealed partial class WorldService(IResoniteClient client, string? generat
         public IReadOnlyList<SlotInfo> SnapshotSlots { get; } = snapshots.SelectMany(snapshot => Flatten(snapshot.Slot, snapshot.Path))
             .DistinctBy(slot => slot.Id, StringComparer.Ordinal).ToArray();
         public List<NodeRuntime> Nodes { get; } = [];
+        public IReadOnlyDictionary<string, ApplyComponentSpec> ComponentDeclarations { get; set; } =
+            new Dictionary<string, ApplyComponentSpec>();
         public List<ComponentRuntime> Components { get; } = [];
         public List<ApplyPlanEntry> Entries { get; } = [];
         public List<DeletionRuntime> Deletions { get; } = [];

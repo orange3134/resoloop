@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using RLoop.Core;
 
@@ -13,6 +14,209 @@ public sealed partial class ApplyWorkflowTests
            "children":[{"slot":{"key":"foundation","name":"foundation"},
              "components":[{"key":"foundation-target","type":"Test.Target","fields":{"Enabled":true}}]}]}]}
         """;
+
+    [Fact]
+    public async Task TextInputReloadReusesTheInputAndItsConsumerAndRefreshesTheCheckpoint()
+    {
+        var (client, service, document, state) = await PrepareTextInputReloadAsync();
+        var root = Assert.Single(client.Root.Children);
+        var slot = root.Children.Single(child => child.Name == "Input");
+        var input = slot.Components.Single(component => component.Type == "Test.Input");
+        var editor = slot.Components.Single(component => component.Type == "Test.Editor");
+        var text = Assert.Single(Assert.Single(slot.Children).Components);
+        var consumer = root.Components.Single(component => component.Type == "Test.Consumer");
+        client.PrependComponent(root, consumer.Type, new Dictionary<string, string> { ["Target"] = editor.Id });
+        var checkpoint = File.ReadAllBytes(state);
+        client.ResetWriteCounts();
+
+        var plan = await service.PlanApplyAsync(document, new ApplyOptions(state));
+
+        Assert.Empty(plan.Changes);
+        Assert.Equal(checkpoint, File.ReadAllBytes(state));
+        Assert.Equal(0, client.Writes);
+
+        var result = await service.ApplyAsync(document, new ApplyOptions(state));
+        var saved = ApplyStateStore.Load(state, "text-input-reload");
+        Assert.Equal(0, result.ComponentsAdded);
+        Assert.Equal(input.Id, saved.Components["input"].Id);
+        Assert.Equal(consumer.Id, saved.Components["consumer"].Id);
+        Assert.Equal(editor.Id, input.Members["Target"].TargetId);
+        Assert.Equal(text.Id, editor.Members["Target"].TargetId);
+        Assert.False(text.Members["Enabled"].Value!.GetValue<bool>());
+        Assert.Equal("$component:editor", Assert.Single(saved.Components["input"].ReferenceSelectors!).Value);
+        Assert.Equal(input.Id, (await service.ResolveStableReferenceAsync(state, "$component:input")).Id);
+        await service.ApplyAsync(document, new ApplyOptions(state));
+        Assert.Equal(0, client.Writes);
+    }
+
+    [Theory]
+    [InlineData("unresolved")]
+    [InlineData("mismatch")]
+    [InlineData("index")]
+    [InlineData("ordinal")]
+    public async Task TextInputReloadRejectsInsufficientEvidenceBeforeMakingChanges(string scenario)
+    {
+        var (client, service, document, state) = await PrepareTextInputReloadAsync();
+        var slot = Assert.Single(client.Root.Children).Children.Single(child => child.Name == "Input");
+        var input = slot.Components.Single(component => component.Type == "Test.Input");
+        var editor = slot.Components.Single(component => component.Type == "Test.Editor");
+        if (scenario == "unresolved")
+            editor.Members["Target"] = editor.Members["Target"] with { TargetId = null };
+        else if (scenario == "mismatch")
+            input.Members["Target"] = input.Members["Target"] with { TargetId = Assert.Single(slot.Children).Id };
+        else
+        {
+            client.PrependComponent(slot, input.Type, new Dictionary<string, string> { ["Target"] = editor.Id });
+            if (scenario == "ordinal")
+            {
+                var saved = JsonNode.Parse(File.ReadAllText(state))!;
+                var component = saved["components"]!["input"]!.AsObject();
+                component.Remove("componentIndex");
+                component.Remove("memberNames");
+                component.Remove("identityValues");
+                File.WriteAllText(state, saved.ToJsonString());
+            }
+        }
+        var checkpoint = File.ReadAllBytes(state);
+        client.ResetWriteCounts();
+
+        var diffError = await Assert.ThrowsAsync<RLoopException>(() => service.PlanApplyAsync(document, new ApplyOptions(state)));
+        var applyError = await Assert.ThrowsAsync<RLoopException>(() => service.ApplyAsync(document, new ApplyOptions(state)));
+
+        Assert.Equal("STABLE_COMPONENT_AMBIGUOUS", diffError.Code);
+        Assert.Equal("STABLE_COMPONENT_AMBIGUOUS", applyError.Code);
+        Assert.Equal(0, client.Writes);
+        Assert.Equal(checkpoint, File.ReadAllBytes(state));
+    }
+
+    [Fact]
+    public async Task TextInputReloadDoesNotChooseByIndexWhenAReferenceCycleRevisitsTheInput()
+    {
+        var (client, service, document, state) = await PrepareTextInputReloadAsync(circular: true);
+        var slot = Assert.Single(client.Root.Children).Children.Single(child => child.Name == "Input");
+        var input = slot.Components.Single(component => component.Type == "Test.Input");
+        var editor = slot.Components.Single(component => component.Type == "Test.Editor");
+        var decoyInput = client.PrependComponent(slot, input.Type, new Dictionary<string, string> { ["Mesh"] = "" });
+        var decoyEditor = client.PrependComponent(slot, editor.Type, new Dictionary<string, string>
+        {
+            ["Target"] = editor.Members["Target"].TargetId!,
+            ["Mesh"] = decoyInput.Id,
+        });
+        await client.SetComponentMemberAsync(decoyInput.Id, "Target", decoyEditor.Id);
+        var checkpoint = File.ReadAllBytes(state);
+        client.ResetWriteCounts();
+
+        var diffError = await Assert.ThrowsAsync<RLoopException>(() => service.PlanApplyAsync(document, new ApplyOptions(state)));
+        var applyError = await Assert.ThrowsAsync<RLoopException>(() => service.ApplyAsync(document, new ApplyOptions(state)));
+
+        Assert.Equal("STABLE_COMPONENT_AMBIGUOUS", diffError.Code);
+        Assert.Equal("STABLE_COMPONENT_AMBIGUOUS", applyError.Code);
+        Assert.Equal(0, client.Writes);
+        Assert.Equal(checkpoint, File.ReadAllBytes(state));
+    }
+
+    [Fact]
+    public async Task TextInputReloadUsesTheSavedReferenceBeforeApplyingAChangedTarget()
+    {
+        var (client, service, document, state) = await PrepareTextInputReloadAsync();
+        var root = Assert.Single(client.Root.Children);
+        var slot = root.Children.Single(child => child.Name == "Input");
+        var input = slot.Components.Single(component => component.Type == "Test.Input");
+        var otherEditor = Assert.Single(root.Children.Single(child => child.Name == "Other").Components);
+        client.PrependComponent(slot, input.Type, new Dictionary<string, string> { ["Target"] = otherEditor.Id });
+        var declaration = document.Children!.Single(child => child.Slot.Key == "control");
+        var updatedInputFields = new Dictionary<string, JsonElement>
+            { ["Target"] = JsonSerializer.SerializeToElement("$component:other-editor") };
+        var updatedControl = declaration with
+        {
+            Components = declaration.Components!.Select(component => component.Key == "input"
+                ? component with { Fields = updatedInputFields }
+                : component).ToArray()
+        };
+        var updated = document with
+        {
+            Children = document.Children!.Select(child => child == declaration ? updatedControl : child).ToArray()
+        };
+
+        var result = await service.ApplyAsync(updated, new ApplyOptions(state));
+
+        Assert.Equal(0, result.ComponentsAdded);
+        Assert.Equal(otherEditor.Id, input.Members["Target"].TargetId);
+        Assert.Equal(input.Id, ApplyStateStore.Load(state, "text-input-reload").Components["input"].Id);
+    }
+
+    [Fact]
+    public async Task TextInputReloadPreservesThePruneEvidenceForARemovedKey()
+    {
+        var (client, service, document, state) = await PrepareTextInputReloadAsync();
+        var trimmed = document with
+        {
+            Components = [],
+            Children = document.Children!.Select(child => child.Slot.Key == "control"
+                ? child with { Components = child.Components!.Where(component => component.Key != "input").ToArray() }
+                : child).ToArray()
+        };
+
+        var plan = await service.PlanApplyAsync(trimmed, new ApplyOptions(state, Prune: true));
+
+        Assert.DoesNotContain(plan.Operations, operation => operation.Key == "input" && operation.Action == "delete");
+        Assert.Equal(0, client.Writes);
+    }
+
+    [Fact]
+    public async Task TextInputReloadStillCreatesAnActuallyMissingInput()
+    {
+        var (client, service, document, state) = await PrepareTextInputReloadAsync();
+        var slot = Assert.Single(client.Root.Children).Children.Single(child => child.Name == "Input");
+        await client.RemoveComponentAsync(slot.Components.Single(component => component.Type == "Test.Input").Id);
+        client.ResetWriteCounts();
+
+        var plan = await service.PlanApplyAsync(document, new ApplyOptions(state));
+
+        Assert.Contains(plan.Operations, operation => operation.Key == "input" && operation.Action == "create");
+        Assert.Equal(0, client.Writes);
+    }
+
+    private async Task<(FakeResoniteClient Client, WorldService Service, ApplyDocument Updated, string State)>
+        PrepareTextInputReloadAsync(bool circular = false)
+    {
+        // Target and Mesh are reference members in the fake. The input has two saved dependencies,
+        // like TextField.Editor and TextField.__text, and the consumer refers to the input itself.
+        const string old = """
+            {"schemaVersion":"1","ownership":{"key":"text-input-reload"},"slot":{"key":"root","name":"OwnedUI","parent":"Root"},
+             "components":[{"key":"consumer","type":"Test.Consumer","fields":{"Target":"$component:input"}}],
+             "children":[
+               {"slot":{"key":"control","name":"Input"},
+                "components":[
+                  {"key":"editor","type":"Test.Editor","fields":{"Target":"$component:text"}},
+                  {"key":"input","type":"Test.Input","fields":{"Target":"$component:editor","Mesh":"$component:text"}}],
+                "children":[{"slot":{"key":"label","name":"Text"},
+                  "components":[{"key":"text","type":"Test.Target","initialFields":{"Enabled":true}}]}]},
+               {"slot":{"key":"other","name":"Other"},
+                "components":[{"key":"other-editor","type":"Test.Editor","fields":{"Target":"$component:text"}}]}]}
+            """;
+        var originalManifest = circular
+            ? old.Replace("\"key\":\"editor\",\"type\":\"Test.Editor\",\"fields\":{\"Target\":\"$component:text\"}",
+                "\"key\":\"editor\",\"type\":\"Test.Editor\",\"fields\":{\"Target\":\"$component:text\",\"Mesh\":\"$component:input\"}",
+                StringComparison.Ordinal)
+            : old;
+        var original = ReloadDocument("text-input-old", originalManifest);
+        var updated = ReloadDocument("text-input-updated", originalManifest.Replace(",\"Mesh\":\"$component:text\"", "", StringComparison.Ordinal));
+        var client = new FakeResoniteClient(original);
+        var service = new WorldService(client);
+        var state = Path.Combine(_root, "text-input-reload.state.json");
+        await service.ApplyAsync(original, new ApplyOptions(state));
+        var originalSlot = Assert.Single(client.Root.Children).Children.Single(child => child.Name == "Input");
+        var originalInput = originalSlot.Components.Single(component => component.Type == "Test.Input");
+        await client.SetComponentMemberAsync(Assert.Single(Assert.Single(originalSlot.Children).Components).Id, "Enabled", "false");
+        client.ReloadWorld("reopened-text-input");
+        var currentSlot = Assert.Single(client.Root.Children).Children.Single(child => child.Name == "Input");
+        var currentInput = currentSlot.Components.Single(component => component.Type == "Test.Input");
+        Assert.NotEqual(originalInput.Id, currentInput.Id);
+        currentInput.Members["Mesh"] = currentInput.Members["Mesh"] with { TargetId = null };
+        client.ResetWriteCounts();
+        return (client, service, updated, state);
+    }
 
     [Fact]
     public async Task CrossSlotReferencesResolveAfterWorldReloadWithoutMutation()
