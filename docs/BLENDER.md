@@ -36,7 +36,7 @@ UV付きn-gonは一時メッシュで三角形化してから接線を計算す�
 | UV／法線 | corner単位の継ぎ目・ハードエッジを保持。render-active UVを0番、残りも保存 |
 | 色／接線 | active vertex color、接線と符号を保存。vertex color表示用シェーダーは別途設定 |
 | マテリアル | 使用material順のsubmeshとrendererのMaterialsを一致。共通material/imageは共有provider |
-| PBS_Metallic | opaque Principledのbase color、metallic、roughness定数、直接接続したalbedo/emission画像、tangent-space normal画像 |
+| PBS_Metallic | opaque Principledのbase color、metallic、roughness定数、直接接続したalbedo/emission画像、tangent-space normal画像。Normal MapノードのUV名を明示する場合は、使用する各出力メッシュの唯一のUVと同じ名前が必要。空欄なら複数UVのメッシュでもactive UVを使用 |
 | 制限 | リグ、shape key、animation、Geometry Nodes/instance、任意shader graphは自動変換しない。静的コピー・実体化・ベイクを明示的に行う |
 
 `--collection NAME` で対象を限定できます。階層は平坦化し、各メッシュへworld変換を焼き込みます。共有原点をBlender側で意図して設定してください。shader graphの非対応入力、マッピング変換、透過などは黙って捨てずエラーにします。細かな条件とVR制作方針は [resonite-blender SKILL.md](../skills/codex/resonite-blender/SKILL.md) にあります。
@@ -82,7 +82,7 @@ enumは上記`--member PreferredProfile`でassembly込みの型と値を取得�
 
 通常の `dotnet test ResoLoop.slnx --no-build` はBlenderやResoniteを起動しません。実機往復は次のようにopt-inします。Blenderが見つからない場合は失敗し、勝手にインストールしません。
 
-ResoniteなしのBlender実機回帰テストは `resoloop blender run tests/blender/test_export.py --arg=src/RLoop.ResoniteLink/blender_export.py --json` で実行します。三角形・四角形・n-gonの接線計算後のUV座標、複数UVのrender-active順、UV seam両側のcorner座標、元meshのUV不変性を検査します。vertex color、鏡映・非一様scale、法線と面の整合、normal PNG、非対応shaderの失敗も検査します。Python例外とキャンセルのプロセステストは `RESOLOOP_RUN_BLENDER_TESTS=1` を指定して `dotnet test tests/RLoop.Tests --no-build --filter FullyQualifiedName~BackgroundProcessReportsPythonFailureAndCancels` で実行できます。
+ResoniteなしのBlender実機回帰テストは `resoloop blender run tests/blender/test_export.py --arg=src/RLoop.ResoniteLink/blender_export.py --json` で実行します。三角形・四角形・n-gonの接線計算後のUV座標、複数UVのrender-active順、UV seam両側のcorner座標、元meshのUV不変性を検査します。vertex color、鏡映・非一様scale、法線と面の整合、normal PNG、非対応shaderの失敗も検査します。Normal Mapについては、GLB取り込み後の単一UV名でのexport、UV名を明示した場合の非対応入力の拒否、共有材質を使う各出力メッシュでのUV名の検証を確認します。Python例外とキャンセルのプロセステストは `RESOLOOP_RUN_BLENDER_TESTS=1` を指定して `dotnet test tests/RLoop.Tests --no-build --filter FullyQualifiedName~BackgroundProcessReportsPythonFailureAndCancels` で実行できます。
 
 加えてn-gonの接線生成と元mesh不変、生成／dirty画像の最新pixel保持、保存したblendの再open、欠損画像の診断を検査します。画像bufferの扱いは[Blender Image API](https://docs.blender.org/api/5.2/bpy.types.Image.html)と実行環境のRNAで確認しています。
 

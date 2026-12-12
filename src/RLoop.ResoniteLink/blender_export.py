@@ -154,6 +154,7 @@ class Exporter:
         if material_key in self.materials:
             return "$component:" + material_key
         fields = {"AlbedoColor": [0.8, 0.8, 0.8, 1], "Metallic": 0, "Smoothness": 0.5}
+        normal_uv = ""
         if material:
             if not material.use_nodes or material.node_tree is None:
                 raise ValueError(material.name + ": use a Principled BSDF material.")
@@ -197,13 +198,14 @@ class Exporter:
             normal = shader.inputs["Normal"]
             if normal.is_linked:
                 node = normal.links[0].from_node
-                if node.type != "NORMAL_MAP" or node.space != "TANGENT" or node.uv_map or not node.inputs["Color"].is_linked or node.inputs["Strength"].is_linked:
+                if node.type != "NORMAL_MAP" or node.space != "TANGENT" or not node.inputs["Color"].is_linked or node.inputs["Strength"].is_linked:
                     raise ValueError("Use an image through a tangent-space Normal Map node on the active UV, with constant strength.")
                 link = node.inputs["Color"].links[0]
                 if link.from_socket.name != "Color":
                     raise ValueError("Normal Map must use the image Color output.")
                 fields["NormalMap"] = self.texture(link.from_node, normal=True)
                 fields["NormalScale"] = float(node.inputs["Strength"].default_value)
+                normal_uv = node.uv_map
             emission = shader.inputs["Emission Color"]
             strength = float(shader.inputs["Emission Strength"].default_value)
             if emission.is_linked:
@@ -218,7 +220,8 @@ class Exporter:
         if "EmissiveColor" in fields:
             fields["EmissiveColor"] = srgb_color(fields["EmissiveColor"])
         self.components.append({"key": material_key, "type": "FrooxEngine.PBS_Metallic", "fields": fields})
-        self.materials[material_key] = {"name": material.name if material else "Default", "fields": fields}
+        self.materials[material_key] = {"name": material.name if material else "Default",
+                                        "fields": fields, "normal_uv": normal_uv}
         return "$component:" + material_key
 
     def packed_pbr(self, material_key, shader):
@@ -314,9 +317,16 @@ class Exporter:
             for triangle in mesh.loop_triangles:
                 material = mesh.materials[triangle.material_index] if triangle.material_index < len(mesh.materials) else None
                 reference = self.material(material)
-                fields = self.materials[reference.removeprefix("$component:")]["fields"]
-                if not active and any(field in fields for field in ("AlbedoTexture", "NormalMap", "EmissiveMap", "MetallicMap")):
-                    raise ValueError(obj.name + ": textured material requires an unwrapped UV map.")
+                if reference not in groups:
+                    # A shared material must satisfy the UV requirements of every mesh that uses it.
+                    cached = self.materials[reference.removeprefix("$component:")]
+                    normal_uv = cached["normal_uv"]
+                    if normal_uv and (len(uv_layers) != 1 or not active or active.name != normal_uv):
+                        raise ValueError(f"{obj.name}: Normal Map UV {normal_uv!r} must match the mesh's only UV map. "
+                                         f"Mesh UV maps: {[layer.name for layer in uv_layers]}")
+                    fields = cached["fields"]
+                    if not active and any(field in fields for field in ("AlbedoTexture", "NormalMap", "EmissiveMap", "MetallicMap")):
+                        raise ValueError(obj.name + ": textured material requires an unwrapped UV map.")
                 indices = []
                 for loop_index in triangle.loops:
                     loop = mesh.loops[loop_index]
